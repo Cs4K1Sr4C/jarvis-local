@@ -17,16 +17,21 @@ from jarvis_agents.loop import AgentLoop, LoopEvent, LoopPolicy
 from jarvis_core.config import JarvisConfig, load_config
 from jarvis_core.db import Database
 from jarvis_core.tracing import Observability, build_observability
+from jarvis_mcp.manager import MCPServerManager
+from jarvis_mcp.repository import MCPRepository
 from jarvis_tools.builtin import register_builtin_tools
 from jarvis_tools.engine import ToolExecutionEngine
+from jarvis_tools.forge import DynamicToolFactory
 from jarvis_tools.fusion import ResultFusionEngine
 from jarvis_tools.permissions import ApprovalBroker, ToolPermissionManager
 from jarvis_tools.registry import ToolRegistry
+from jarvis_tools.repository import ToolRepository
 from jarvis_tools.scheduler import ParallelExecutionScheduler
 
 logger = logging.getLogger(__name__)
 
 ASSISTANT = "jarvis"  # principal id of the root assistant
+OPERATOR = "operator"  # principal id of the human supervising the system
 DEFAULT_THREAD = "main"
 
 
@@ -58,8 +63,14 @@ class JarvisRuntime:
         self.fusion = ResultFusionEngine()
         register_builtin_tools(self.registry)
         # The root assistant acts for the local user: it may use every tool the
-        # user has installed. Human approval still gates side effects.
-        self.permissions.grant(ASSISTANT, tools=["*"], capabilities=["network", "browser"], admin=True)
+        # user has installed, including every MCP server the operator enabled.
+        # Human approval still gates side effects.
+        assistant_caps = ["network", "browser", "mcp:*"] + (["tools.forge"] if tools.allow_agent_forging else [])
+        self.permissions.grant(ASSISTANT, tools=["*"], capabilities=assistant_caps)
+        # The human operator (CLI / dashboard). Only this principal is an
+        # administrator: no agent, including the root assistant, can approve
+        # its own requests.
+        self.permissions.grant(OPERATOR, tools=["*"], capabilities=["network", "browser"], admin=True)
 
         llm_cfg = self.config.llm
         self.llm: LLMClient = llm or OllamaLLMClient(
@@ -71,6 +82,23 @@ class JarvisRuntime:
         self.policy = LoopPolicy.from_config(self.config.loop, tools)
         self.context: ContextProvider = context or RecentTurnsContext(self.config.memory.recent_turns)
 
+        self.forge = DynamicToolFactory(
+            self.engine, ToolRepository(self.db), self.approvals, self.obs, llm=self.llm, model=self.model,
+            sandbox={"cpu_seconds": tools.sandbox_cpu_seconds, "memory_mb": tools.sandbox_memory_mb,
+                     "timeout_s": tools.sandbox_timeout_s, "interpreter": tools.sandbox_python},
+            max_depth=tools.max_composite_depth,
+        )
+        for fn in self.forge.agent_tools():
+            self.registry.register(fn.tool_spec, fn)
+        self.forge.load_published()
+
+        mcp = self.config.mcp
+        self.mcp = MCPServerManager(
+            MCPRepository(self.db), self.engine, self.approvals, self.obs,
+            allowed_commands=mcp.allowed_commands, connect_timeout_s=mcp.connect_timeout_s,
+            call_timeout_s=mcp.call_timeout_s, health_interval_s=mcp.health_interval_s,
+        )
+
         self.event_loop: Optional[asyncio.AbstractEventLoop] = None
         self._turn_control: Optional[ExecutionControl] = None
         self._closed = False
@@ -79,12 +107,15 @@ class JarvisRuntime:
     async def start(self) -> None:
         """Bind to the running event loop (needed for cross-thread control)."""
         self.event_loop = asyncio.get_running_loop()
+        for name, outcome in (await self.mcp.start()).items():
+            logger.info("MCP server %s: %s", name, outcome)
 
     async def close(self) -> None:
         if self._closed:
             return
         self._closed = True
         self.stop_current_turn("shutting down")
+        await self.mcp.close()
         self.db.close()
 
     # -- conversation -----------------------------------------------------
