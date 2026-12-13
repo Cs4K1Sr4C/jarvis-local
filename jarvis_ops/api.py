@@ -97,6 +97,9 @@ class ControlAPI:
         r("GET", "/api/events", self.events)
         r("GET", "/api/approvals", self.approvals)
         r("POST", "/api/approvals/{id}", self.resolve_approval)
+        from jarvis_ops.pantheon_api import PantheonAPI
+
+        self.pantheon = PantheonAPI(self)
 
     def _route(self, method: str, pattern: str, handler: Handler) -> None:
         regex = re.compile("^" + re.sub(r"\{(\w+)\}", r"(?P<\1>[^/]+)", pattern) + "$")
@@ -124,6 +127,13 @@ class ControlAPI:
             return 405, {"error": {"code": "method_not_allowed", "message": f"{method} is not supported here"}}
         return 404, {"error": {"code": "not_found", "message": f"no route {path}"}}
 
+    def _pantheon_stats(self):
+        p = self.rt.pantheon
+        if p is None:
+            return None
+        return {"hitl": p.governance.hitl.list(pending_only=True), "active_missions": len(p.workflow.active()),
+                "quarantined": len(p.governance.quarantine.list(status="held")), "routing": p.config.routing}
+
     # -- overview ---------------------------------------------------------
     async def state(self, q, b):
         rt = self.rt
@@ -147,6 +157,7 @@ class ControlAPI:
                           "waiting": rt.scheduler.global_limiter.waiting, "peak_parallel": rt.scheduler.peak_parallel},
             "speech": speech.stats() if speech is not None else None,
             "memory": self._memory_stats(),
+            "pantheon": self._pantheon_stats(),
             "controls": {level: list(actions) for level, actions in CONTROLS.items()},
             "approval": {"mode": rt.approvals.mode, "has_approver": rt.approvals.has_approver},
         }
