@@ -39,6 +39,8 @@ def parse_arguments():
                         choices=[e.value for e in OutputInterface], required=True)
     parser.add_argument('--log', type=str,
                         choices=[e.value for e in LogLevel], default=LogLevel.INFO.value)
+    parser.add_argument('--dashboard', action='store_true',
+                        help='Serve the local operations dashboard (also: ops.enabled in the config).')
     parser.add_argument('--push-to-talk', type=str,
                         choices=[e.value for e in PushToTalk])
     args = parser.parse_args()

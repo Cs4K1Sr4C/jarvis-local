@@ -135,6 +135,7 @@ python jarvis.py --input text --output voice --interface cli
 | `--interface`    | `cli`, `ui`     | Yes            | Output interface: command-line or graphical UI |
 | `--push-to-talk` | `on`, `off`     | If input=voice | Enable/disable push-to-talk for voice input    |
 | `--log`          | `info`, `none`  | No             | Set logging level (default: info)              |
+| `--dashboard`    | flag            | No             | Serve the local operations dashboard           |
 
 #### **Examples**
 
@@ -156,6 +157,27 @@ python jarvis.py --input text --output voice --interface cli
 - `--push-to-talk` is **required** if `--input voice` is selected.
 - Do **not** use `--push-to-talk` with `--input text`.
 - For UI mode, a browser window will open for interaction.
+
+## Agentic Runtime and Operations Dashboard
+
+Behind the voice loop JARVIS runs an agentic runtime: a governed tool engine with
+parallel execution, sandboxed tool forging, MCP server management, a hierarchical
+agent mesh, declarative workflows, persistent memory and a context-aware speech
+pipeline. [docs/architecture.md](docs/architecture.md) describes how the parts fit.
+
+```sh
+python jarvis.py --input text --output text --interface cli --dashboard
+```
+
+`--dashboard` prints a one-time URL for a local control surface. It binds to
+loopback only, requires a random bearer token (stored in `~/.jarvis/ops-token`,
+mode 0600), and every button calls a real server-side control; the page renders
+only state read back from the runtime.
+
+![Operations dashboard](docs/dashboard/01-overview-live.png)
+
+To explore it without Ollama or audio hardware, run the scripted demo
+(`python -m jarvis_ops.demo`): the runtime is real, only the model is scripted.
 
 ## Building a Windows Executable
 

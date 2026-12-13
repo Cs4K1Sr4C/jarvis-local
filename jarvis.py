@@ -129,9 +129,21 @@ def run_jarvis_logic(
     jarvis_ui,
     jarvis_tts,
     jarvis_stt,
+    dashboard_enabled=False,
 ):
     async def handle_conversation():
-        await get_runtime().start()
+        runtime = get_runtime()
+        await runtime.start()
+        ops = None
+        if dashboard_enabled or runtime.config.ops.enabled:
+            from jarvis_ops import OpsServer
+
+            try:
+                ops = OpsServer(runtime)
+                print(f"JARVIS: Operations dashboard at {ops.start()}")
+            except OSError as exc:
+                ops = None
+                print(f"JARVIS: could not start the operations dashboard: {exc}")
         print("JARVIS: Initialized.")
         try:
             while not shutdown_event.is_set():
@@ -179,6 +191,8 @@ def run_jarvis_logic(
             if jarvis_tts:
                 jarvis_tts.stop()
             logger.info("Shutdown: TTS stopped.")
+            if ops is not None:
+                ops.stop()
             await get_runtime().close()
             logger.info("Shutdown: runtime closed.")
 
@@ -254,6 +268,7 @@ def main():
                 jarvis_ui,
                 jarvis_tts,
                 jarvis_stt,
+                args.dashboard,
             ),
             daemon=True,
             name="jarvis-logic",
@@ -282,6 +297,7 @@ def main():
             jarvis_ui,
             jarvis_tts,
             jarvis_stt,
+            args.dashboard,
         )
         logger.info("Shutdown: complete.")
 
