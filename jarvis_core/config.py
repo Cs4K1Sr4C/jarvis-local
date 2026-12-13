@@ -85,7 +85,7 @@ class MCPConfig:
 @dataclass(frozen=True)
 class MeshConfig:
     max_depth: int = 3
-    max_agents: int = 16
+    max_agents: int = 32
     max_children: int = 4
     max_delegations_per_task: int = 8
     child_budget_fraction: float = 0.5
@@ -163,6 +163,38 @@ class OpsConfig:
 
 
 @dataclass(frozen=True)
+class PantheonConfig:
+    enabled: bool = True
+    # How a user turn reaches the mesh. auto: the relevance engine decides
+    # between a direct answer and a full mission; direct: always the assistant;
+    # mission: every turn runs the seven-stage lifecycle.
+    routing: str = "auto"
+    mission_threshold: float = 0.34
+    max_council: int = 4
+    max_branches: int = 6
+    max_plan_nodes: int = 12
+    max_depth: int = 3
+    mission_deadline_s: float = 300.0
+    branch_deadline_s: float = 120.0
+    branch_retries: int = 1
+    default_merge: str = "smart"
+    hitl_timeout_s: float = 300.0
+    # Risk level at and above which a human must approve (low|medium|high|critical).
+    hitl_risk: str = "high"
+    plan_approval: bool = False
+    rate_per_minute: int = 240
+    violation_limit: int = 3
+    message_retries: int = 3
+    message_backoff_s: float = 0.05
+    message_ttl_s: float = 120.0
+    queue_size: int = 256
+    breaker_threshold: int = 5
+    breaker_cooldown_s: float = 10.0
+    heartbeat_s: float = 15.0
+    llm_planning: bool = True
+
+
+@dataclass(frozen=True)
 class JarvisConfig:
     version: int = CONFIG_VERSION
     home: str = ""
@@ -175,6 +207,7 @@ class JarvisConfig:
     speech: SpeechConfig = field(default_factory=SpeechConfig)
     observability: ObservabilityConfig = field(default_factory=ObservabilityConfig)
     ops: OpsConfig = field(default_factory=OpsConfig)
+    pantheon: PantheonConfig = field(default_factory=PantheonConfig)
 
     @property
     def home_path(self) -> Path:
@@ -193,6 +226,9 @@ _ENUMS = {
     ("loop", "strategy"): {"direct", "react", "plan_execute"},
     ("tools", "approval_mode"): {"ask", "auto_readonly", "auto"},
     ("memory", "summarizer"): {"extractive", "llm"},
+    ("pantheon", "routing"): {"auto", "direct", "mission"},
+    ("pantheon", "default_merge"): {"exact", "smart", "reviewer", "escalation"},
+    ("pantheon", "hitl_risk"): {"low", "medium", "high", "critical"},
 }
 
 _POSITIVE = {

@@ -81,6 +81,11 @@ class ToolExecutionEngine:
         self.retry_backoff_s = retry_backoff_s
         self.services = services if services is not None else {}
         self._history_size = history_size
+        # Independent guards (see jarvis_pantheon.governance): each may veto a
+        # call before it runs and withhold its output afterwards. They sit
+        # outside the grant system on purpose — a principal that is allowed to
+        # call a tool can still be stopped.
+        self.guards: list = []
         self._invocations: "OrderedDict[str, dict]" = OrderedDict()
         self._running: dict = {}
 
@@ -156,7 +161,18 @@ class ToolExecutionEngine:
             result.provenance["simulated"] = True
             return
 
-        if self.approvals.needs_approval(spec) and not dry_run:
+        approved_by_guard = False
+        try:
+            for guard in self.guards:
+                verdict = await guard.before_tool(call, spec, principal, args)
+                if verdict:
+                    result.provenance.setdefault("governance", []).append(verdict)
+                    approved_by_guard = approved_by_guard or verdict.get("approved_by_human", False)
+        except PermissionDenied as exc:
+            result.status, result.error = "denied", exc.to_dict()
+            return
+
+        if self.approvals.needs_approval(spec) and not dry_run and not approved_by_guard:
             decision = await self.approvals.approve_tool_call(principal, spec, call)
             result.provenance["approval"] = {"id": decision.id, "status": decision.status, "by": decision.resolved_by}
             if decision.status != "approved":
@@ -183,6 +199,8 @@ class ToolExecutionEngine:
                 output = _json_safe(output)
                 if spec.output_schema:
                     output = validate(output, spec.output_schema, path="output")
+                for guard in self.guards:
+                    output = await guard.after_tool(call, spec, principal, output, result.provenance)
                 result.status, result.output, result.error = "ok", output, None
                 return
             except asyncio.TimeoutError:

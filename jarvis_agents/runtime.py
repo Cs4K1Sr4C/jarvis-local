@@ -116,6 +116,17 @@ class JarvisRuntime:
 
         self._build_mesh(assistant_caps)
 
+        # The Pantheon is built on the services above; with it enabled, every
+        # tool call passes its governance and user turns are routed through it.
+        self.pantheon = None
+        if self.config.pantheon.enabled:
+            from jarvis_pantheon.pantheon import Pantheon
+
+            self.pantheon = Pantheon(self)
+            assistant_caps.append("pantheon.convene")
+            self.permissions.grant(ASSISTANT, tools=["*"], capabilities=assistant_caps)
+            self.services["pantheon"] = self.pantheon
+
         self.event_loop: Optional[asyncio.AbstractEventLoop] = None
         self._turn_control: Optional[ExecutionControl] = None
         self._closed = False
@@ -187,12 +198,16 @@ class JarvisRuntime:
         self.event_loop = asyncio.get_running_loop()
         for name, outcome in (await self.mcp.start()).items():
             logger.info("MCP server %s: %s", name, outcome)
+        if self.pantheon is not None:
+            await self.pantheon.start()
 
     async def close(self) -> None:
         if self._closed:
             return
         self._closed = True
         self.stop_current_turn("shutting down")
+        if self.pantheon is not None:
+            await self.pantheon.close()
         for task in self.tasks.active():
             task.control.stop("shutting down")
         for run in self.workflows.active():
@@ -216,6 +231,12 @@ class JarvisRuntime:
             await self.start()
         if self.assistant.current_task_id:
             raise JarvisError("the assistant is still answering the previous turn")
+        if self.pantheon is not None and self.config.pantheon.routing != "direct":
+            selection = self.pantheon.route(user_text)
+            if self.config.pantheon.routing == "mission" or selection.pattern == "council":
+                async for event in self._respond_with_pantheon(user_text, thread_id):
+                    yield event
+                return
         with self.obs.span("turn", "turn", new_trace=True, agent_id=ASSISTANT, thread_id=thread_id, input=user_text):
             self.obs.emit("turn.start", {"thread_id": thread_id, "input": user_text})
             history = await self.context.build(thread_id, user_text, principal=ASSISTANT)
@@ -240,6 +261,51 @@ class JarvisRuntime:
                     "tokens": final.get("tokens"), "tool_calls": final.get("tool_calls"),
                     "duration_ms": final.get("duration_ms"),
                 })
+
+    async def _respond_with_pantheon(self, user_text: str, thread_id: str) -> AsyncIterator[LoopEvent]:
+        """A turn the relevance engine judged to need several agents: run it as a mission."""
+        started = asyncio.get_running_loop().time()
+        self.obs.emit("turn.start", {"thread_id": thread_id, "input": user_text, "route": "pantheon"})
+        history = await self.context.build(thread_id, user_text, principal=ASSISTANT)
+        background = "\n".join(f"{m['role']}: {m['content']}" for m in history[-7:-1] if m.get("role") in ("user", "assistant"))
+        mission, stop = {}, {"reason": None}
+
+        class _Turn:  # lets barge-in and shutdown cancel the mission like any other turn
+            def stop(_self, reason: str = "interrupted") -> None:
+                stop["reason"] = reason
+                if mission.get("missionId"):
+                    self.pantheon.workflow.cancel(mission["missionId"], by=OPERATOR, reason=reason)
+
+        control = self._turn_control = _Turn()
+        try:
+            async for event in self.pantheon.stream({"intent": user_text, "context": background, "thread_id": thread_id}, by=ASSISTANT):
+                mission.setdefault("missionId", event.get("missionId"))
+                if stop["reason"] and event["type"] != "mission.final":
+                    self.pantheon.workflow.cancel(mission["missionId"], by=OPERATOR, reason=stop["reason"])
+                if event["type"] == "mission.final":
+                    mission.update(event["data"])
+                elif event["type"].startswith(("mission.", "task.", "decision.", "evaluation.")):
+                    yield LoopEvent("status", {"phase": "pantheon", "event": event["type"], "mission_id": event["missionId"],
+                                               "task": event.get("taskId"), "agent": event["data"].get("agent")})
+        finally:
+            if self._turn_control is control:
+                self._turn_control = None
+        result = mission.get("result") or {}
+        if mission.get("status") == "completed" and result.get("text"):
+            text, reason = result["text"], "completed"
+        elif mission.get("status") == "cancelled":
+            text, reason = "", "stopped"
+        else:
+            text, reason = f"I could not complete that. {mission.get('error') or 'The mission did not finish.'}", "failed"
+        if text:
+            yield LoopEvent("text", {"delta": text})
+            await self.context.record(thread_id, user_text, text, principal=ASSISTANT)
+        final = {"text": text, "stop_reason": reason, "mission_id": mission.get("missionId"),
+                 "confidence": result.get("confidence"), "uncertainties": result.get("uncertainties", []),
+                 "tokens": (result.get("usage") or {}).get("tokens"), "tool_calls": (result.get("usage") or {}).get("tool_calls"),
+                 "duration_ms": round((asyncio.get_running_loop().time() - started) * 1000.0, 1)}
+        self.obs.emit("turn.end", dict(final, thread_id=thread_id, text=None))
+        yield LoopEvent("final", final)
 
     def stop_current_turn(self, reason: str = "interrupted") -> bool:
         """Cancel the turn in progress (barge-in, shutdown). Safe from any thread."""
