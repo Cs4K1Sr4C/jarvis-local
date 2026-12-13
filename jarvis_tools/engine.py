@@ -38,6 +38,8 @@ class ToolContext:
     deadline: Optional[float] = None
     services: dict = field(default_factory=dict)
     depth: int = 0
+    # Simulation: side-effecting tools are authorised and validated but not run.
+    dry_run: bool = False
 
 
 def _json_safe(value: Any, _depth: int = 0) -> Any:
@@ -88,7 +90,8 @@ class ToolExecutionEngine:
         return [s for s in self.registry.list() if self.permissions.allowed(principal, s)]
 
     # -- single invocation ------------------------------------------------
-    async def execute(self, call: ToolCall, principal: str, *, depth: int = 0, deadline: Optional[float] = None) -> ToolResult:
+    async def execute(self, call: ToolCall, principal: str, *, depth: int = 0, deadline: Optional[float] = None,
+                      dry_run: bool = False) -> ToolResult:
         """Run one call to completion and always return a :class:`ToolResult`.
 
         Failures of every kind — unknown tool, denied, invalid arguments,
@@ -110,7 +113,7 @@ class ToolExecutionEngine:
             result = ToolResult(call.id, call.name, "error", started=started, provenance=provenance)
             self._running[call.id] = asyncio.current_task()
             try:
-                await self._run(call, principal, result, depth, deadline)
+                await self._run(call, principal, result, depth, deadline, dry_run)
             except asyncio.CancelledError:
                 result.status, result.error = "cancelled", {"code": "cancelled", "message": "call was cancelled"}
                 self._finish(call, result, record, scope)
@@ -132,7 +135,8 @@ class ToolExecutionEngine:
             "attempts": result.attempts, "error": result.error, "output": result.output, "group": call.group,
         })
 
-    async def _run(self, call: ToolCall, principal: str, result: ToolResult, depth: int, deadline: Optional[float]) -> None:
+    async def _run(self, call: ToolCall, principal: str, result: ToolResult, depth: int, deadline: Optional[float],
+                   dry_run: bool = False) -> None:
         try:
             spec, executor = self.registry.get(call.name)
             result.provenance.update(tool_version=spec.version, source=spec.source)
@@ -145,7 +149,14 @@ class ToolExecutionEngine:
             result.error = exc.to_dict()
             return
 
-        if self.approvals.needs_approval(spec):
+        if dry_run and spec.side_effects in ("write", "external") and spec.source != "dynamic":
+            # Simulated: everything up to here (lookup, authorisation, argument
+            # validation) was real; the side effect itself is not performed.
+            result.status, result.output = "ok", {"simulated": True, "tool": spec.name, "args": args}
+            result.provenance["simulated"] = True
+            return
+
+        if self.approvals.needs_approval(spec) and not dry_run:
             decision = await self.approvals.approve_tool_call(principal, spec, call)
             result.provenance["approval"] = {"id": decision.id, "status": decision.status, "by": decision.resolved_by}
             if decision.status != "approved":
@@ -156,7 +167,8 @@ class ToolExecutionEngine:
         timeout = spec.timeout_s if spec.timeout_s is not None else self.default_timeout_s
         retries = spec.retries if spec.retries is not None else self.default_retries
         max_attempts = 1 + (max(0, retries) if spec.idempotent else 0)
-        ctx = ToolContext(principal, call.id, self.obs, deadline=deadline, services=self.services, depth=depth)
+        ctx = ToolContext(principal, call.id, self.obs, deadline=deadline, services=self.services, depth=depth,
+                          dry_run=dry_run)
 
         for attempt in range(1, max_attempts + 1):
             result.attempts = attempt
@@ -231,6 +243,7 @@ class ToolExecutionEngine:
         cancel: Optional[asyncio.Event] = None,
         deadline: Optional[float] = None,
         depth: int = 0,
+        dry_run: bool = False,
     ) -> AsyncIterator[ToolResult]:
         """Run a batch through the scheduler, yielding results as they complete."""
         calls = list(calls)
@@ -241,8 +254,8 @@ class ToolExecutionEngine:
             try:
                 async for result in self.scheduler.run(
                     calls,
-                    lambda c: self.execute(c, principal, depth=depth, deadline=deadline),
-                    limits=self._limits, cancel=cancel, deadline=deadline,
+                    lambda c: self.execute(c, principal, depth=depth, deadline=deadline, dry_run=dry_run),
+                    limits=self._limits, cancel=cancel, deadline=deadline, lenient_refs=dry_run,
                 ):
                     counts[result.status] = counts.get(result.status, 0) + 1
                     if result.call_id not in self._invocations or self._invocations[result.call_id]["status"] == "running":

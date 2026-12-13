@@ -64,6 +64,13 @@ class ToolsConfig:
     sandbox_cpu_seconds: int = 5
     sandbox_memory_mb: int = 256
     sandbox_timeout_s: float = 10.0
+    # Interpreter for sandboxed Python tools. None uses the running interpreter,
+    # which does not exist in a frozen (PyInstaller) build.
+    sandbox_python: Optional[str] = None
+    max_composite_depth: int = 4
+    # Let the root assistant draft and test tools itself. Publishing a draft
+    # still needs the operator's approval whatever this is set to.
+    allow_agent_forging: bool = False
 
 
 @dataclass(frozen=True)
@@ -117,6 +124,13 @@ class SpeechConfig:
     default_profile: str = "jarvis"
     providers: Tuple[str, ...] = ("pocket_tts",)
     queue_max_chunks: int = 32
+    # Optional upper bound on a chunk in (estimated) tokens, on top of max_chunk_chars.
+    max_chunk_tokens: Optional[int] = None
+    loudness_normalize: bool = True
+    loudness_target_dbfs: float = -20.0
+    edge_fade_ms: float = 5.0
+    provider_failure_threshold: int = 3
+    provider_cooldown_s: float = 30.0
 
 
 @dataclass(frozen=True)
