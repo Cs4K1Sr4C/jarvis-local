@@ -190,7 +190,7 @@ def execution_levels(graph: dict) -> list:
     return levels
 
 
-Limits = Callable[[ToolCall], tuple]  # → (per-tool concurrency | None, resource keys)
+Limits = Callable[[ToolCall], tuple]  # → (per-tool concurrency | None, resource keys[, orchestrates])
 Runner = Callable[[ToolCall], Awaitable[ToolResult]]
 
 
@@ -215,7 +215,8 @@ class ParallelExecutionScheduler:
         return lock
 
     async def _guarded(self, call: ToolCall, runner: Runner, limits: Limits) -> ToolResult:
-        tool_limit, resource_keys = limits(call)
+        tool_limit, resource_keys, *rest = limits(call)
+        uses_global_slot = not (rest and rest[0])
         held: list = []
         try:
             for key in sorted(set(resource_keys)):
@@ -226,8 +227,9 @@ class ParallelExecutionScheduler:
                 limiter = self._tool_limiter(call.name, tool_limit)
                 await limiter.acquire(call.priority)
                 held.append(limiter.release)
-            await self.global_limiter.acquire(call.priority)
-            held.append(self.global_limiter.release)
+            if uses_global_slot:
+                await self.global_limiter.acquire(call.priority)
+                held.append(self.global_limiter.release)
             self._running += 1
             self.peak_parallel = max(self.peak_parallel, self._running)
             try:

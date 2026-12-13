@@ -233,7 +233,7 @@ class ToolExecutionEngine:
             spec = self.registry.spec(call.name)
         except NotFound:
             return (None, ())
-        return (spec.effective_concurrency, spec.resource_keys)
+        return (spec.effective_concurrency, spec.resource_keys, spec.orchestrates)
 
     async def run_batch(
         self,

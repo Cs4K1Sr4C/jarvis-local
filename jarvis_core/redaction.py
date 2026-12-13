@@ -27,7 +27,9 @@ class Redactor:
             return "[…]"
         if isinstance(value, dict):
             return {
-                str(k): REDACTED if self._sensitive(str(k)) and v not in (None, "") else self.redact(v, _depth + 1)
+                # Numbers and booleans are counters and limits ("tokens": 84), never credentials.
+                str(k): REDACTED if self._sensitive(str(k)) and v not in (None, "") and not isinstance(v, (int, float))
+                else self.redact(v, _depth + 1)
                 for k, v in value.items()
             }
         if isinstance(value, (list, tuple, set, frozenset)):
