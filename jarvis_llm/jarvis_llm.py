@@ -1,25 +1,38 @@
-import ast
-import asyncio
-import re
-import ollama
-import logging
-import os
-import requests
-import subprocess
-import time
+"""Conversation entry point for the voice loop.
 
+This module used to contain the whole LLM integration: a blocking Ollama
+call, a three-turn history list and an inline tool parser. That logic now
+lives in the agentic runtime (:mod:`jarvis_agents`, :mod:`jarvis_tools`); what
+remains here is the stable public surface the rest of the application — and
+anyone scripting against it — already uses:
+
+* :func:`chat_with_jarvis` — async generator of speakable sentences;
+* :func:`handle_sentence_endings` — the streaming sentence splitter;
+* the Ollama helpers and the legacy names (``MODEL_NAME``, ``tool_registry``…).
+"""
+
+import asyncio
+import logging
+from typing import AsyncIterator, Optional
+
+from jarvis_agents.llm import (  # noqa: F401  (re-exported for backward compatibility)
+    ensure_ollama_running,
+    get_ollama_base_url,
+    ollama_is_healthy,
+    parse_bracket_calls,
+)
+from jarvis_agents.runtime import DEFAULT_THREAD, get_runtime
 from jarvis_llm.tools.tools import get_user_info, get_weather_report, play_song
 
 logger = logging.getLogger(__name__)
 
+# Defaults kept for scripts that read them. The live values come from the
+# runtime configuration (``llm.model``, ``memory.recent_turns``).
 MODEL_NAME = "jarvis:1b-new"  # jarvis:1b, jarvis:3b, jarvis-tool
-TOOLS_ENABLED = MODEL_NAME == "jarvis-tool"
-
-conversation_history = []
 MAX_INTERACTIONS = 3
 
-
-# make sure to keep this in sync with the tools.py file and Modelfile defined functions
+# Legacy registry consumed by :func:`detect_and_handle_tool_call`. The agentic
+# loop does not use it — it goes through ``jarvis_tools.ToolRegistry``.
 tool_registry = {
     "get_user_info": get_user_info,
     "get_weather_report": get_weather_report,
@@ -44,126 +57,43 @@ ABBREV_SUFFIXES = (
 )
 
 
-def get_ollama_base_url() -> str:
-    """
-    Returns the Ollama base URL.
-    Ollama commonly uses OLLAMA_HOST, e.g.:
-      - http://127.0.0.1:11434
-      - http://localhost:11434
-    If not set, default to localhost:11434.
-    """
-    host = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434").strip()
-
-    if "://" not in host:
-        host = "http://" + host
-
-    return host.rstrip("/")
-
-
-def ollama_is_healthy(base_url: str) -> bool:
-    """
-    Health check: Ollama serves /api/tags reliably when it's up.
-    (Alternatively /api/version exists in newer builds, but tags is common.)
-    """
-    try:
-        r = requests.get(f"{base_url}/api/tags", timeout=0.8)
-        return r.status_code == 200
-    except Exception:
-        return False
-
-
-def ensure_ollama_running(
-    start_if_missing: bool = True, wait_seconds: float = 10.0
-) -> str:
-    """
-    Ensures Ollama is reachable. Returns the base URL to use.
-
-    - Uses OLLAMA_HOST if provided, else http://127.0.0.1:11434
-    - Optionally starts 'ollama serve'
-    - Waits until healthy or times out
-    """
-    base_url = get_ollama_base_url()
-
-    if ollama_is_healthy(base_url):
-        return base_url
-
-    if not start_if_missing:
-        raise RuntimeError(f"Ollama not reachable at {base_url}")
-
-    try:
-        subprocess.Popen(
-            ["ollama", "serve"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            stdin=subprocess.DEVNULL,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-    except FileNotFoundError as e:
-        raise RuntimeError(
-            "Ollama is not installed or not in PATH. Install Ollama and ensure 'ollama' is available in PATH."
-        ) from e
-
-    # Wait for it to come up
-    deadline = time.time() + wait_seconds
-    while time.time() < deadline:
-        if ollama_is_healthy(base_url):
-            return base_url
-        time.sleep(0.25)
-
-    raise RuntimeError(
-        f"Started Ollama but it did not become ready at {base_url} within {wait_seconds}s"
-    )
-
-
-ensure_ollama_running()
+def __getattr__(name):
+    # ``conversation_history`` used to be a module-level list; expose the live
+    # history of the default thread under the same name.
+    if name == "conversation_history":
+        history = getattr(get_runtime().context, "history", None)
+        return history(DEFAULT_THREAD) if history else []
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def detect_and_handle_tool_call(response_text):
-    tool_call_pattern = r"\[(\w+)\((.*?)\)\]"
-    match = re.search(tool_call_pattern, response_text)
-    if not match:
+    """Legacy helper: run a ``[tool(arg=value)]`` call found in ``response_text``.
+
+    Kept for callers of the old API. Returns the tool's return value, or
+    ``None`` when the text holds no valid call or the tool fails.
+    """
+    calls = parse_bracket_calls(response_text)
+    if not calls:
         return None
-
-    func_name = match.group(1)
-    params_str = match.group(2)
-
-    try:
-        fake_call = f"f({params_str})"
-        parsed = ast.parse(fake_call, mode="eval")
-        if not isinstance(parsed.body, ast.Call):
-            raise ValueError("Not a valid function call")
-
-        param_dict = {kw.arg: ast.literal_eval(kw.value) for kw in parsed.body.keywords}
-
-    except Exception as e:
-        logger.info("LLM Failed parsing tool parameters.")
-        return None
-
-    tool_func = tool_registry.get(func_name)
+    call = calls[0]
+    tool_func = tool_registry.get(call["name"])
     if not tool_func:
         logger.info("LLM Unknown tool.")
         return None
-
     try:
-        logger.info(f"LLM Calling tool {func_name} with params {param_dict}.")
-        return tool_func(**param_dict)
-    except Exception as e:
-        logger.info(f"LLM Error while executing tool {func_name}.")
+        logger.info(f"LLM Calling tool {call['name']} with params {call['args']}.")
+        return tool_func(**call["args"])
+    except Exception:
+        logger.info(f"LLM Error while executing tool {call['name']}.")
         return None
 
 
-def update_conversation_history(user_input, assistant_response):
-    # Append user input and assistant response to the conversation history
-    conversation_history.append({"role": "User", "content": user_input})
-    conversation_history.append({"role": "Assistant", "content": assistant_response})
-
-    # Keep only the last N interactions (where each interaction is a user-assistant pair)
-    while len(conversation_history) > MAX_INTERACTIONS * 2:
-        # Remove the oldest exchange (both user and assistant)
-        conversation_history.pop(0)
-
-
 def handle_sentence_endings(buf: str):
+    """Split the first complete sentence off ``buf``.
+
+    Returns ``(sentence, remaining)``, or ``(None, buf)`` while no sentence is
+    complete. Decimals, ellipses and common abbreviations do not end a sentence.
+    """
     if not buf:
         return None, buf
 
@@ -200,7 +130,11 @@ def handle_sentence_endings(buf: str):
 
             lower = sentence.lower()
             if lower.endswith(ABBREV_SUFFIXES):
-                return None, buf  # wait for more context
+                # Not a sentence end: keep scanning. (Returning here used to
+                # stall the stream for good — the abbreviation is found again
+                # on every later call, so nothing after it was ever spoken.)
+                i = j
+                continue
 
             remaining = buf[j:].lstrip()
             return sentence, remaining
@@ -210,44 +144,60 @@ def handle_sentence_endings(buf: str):
     return None, buf
 
 
-async def chat_with_jarvis(input_text):
-    messages = conversation_history + [{"role": "user", "content": input_text}]
-    current_characters = ""
-    full_response = ""
+async def chat_with_jarvis(input_text: str, *, thread_id: str = DEFAULT_THREAD,
+                           on_event=None) -> AsyncIterator[str]:
+    """Answer ``input_text``, yielding the reply sentence by sentence as it streams.
 
+    ``on_event`` (optional) receives every loop event — tool calls, tool
+    results, status changes — for interfaces that want to show activity.
+    """
+    runtime = get_runtime()
+    buffer = ""
+    first_chunk = False
+    first_sentence = False
+    logger.info("LLM Started inference.")
     try:
-        logger.info("LLM Started inference.")
-        response_stream = ollama.chat(MODEL_NAME, messages=messages, stream=True)
-
-        first_chunk = False
-        first_sentence = False
-        for part in response_stream:
-            if not first_chunk:
-                logger.info("LLM First chunk received.")
-                first_chunk = True
-
-            full_response += part["message"]["content"]
-            current_characters += part["message"]["content"]
-
-            sentence, current_characters = handle_sentence_endings(current_characters)
-            if sentence:
-                if not first_sentence:
-                    logger.info("LLM First sentence sent.")
-                    first_sentence = True
-
-                # here we already send first sentence to voice generation module
-                yield sentence
-
-        logger.info("LLM Finished streaming.")
-        if TOOLS_ENABLED:
-            tool_response = detect_and_handle_tool_call(full_response)
-            if tool_response:
-                full_response = tool_response
-                yield tool_response
-        update_conversation_history(input_text, full_response)
-
-    except Exception as e:
+        async for event in runtime.respond(input_text, thread_id=thread_id):
+            if on_event is not None:
+                on_event(event)
+            if event.type == "tool_calls":
+                names = ", ".join(c["name"] for c in event.data["calls"])
+                logger.info(f"LLM Calling tool(s): {names}.")
+            elif event.type == "text":
+                if not first_chunk:
+                    logger.info("LLM First chunk received.")
+                    first_chunk = True
+                buffer += event.data["delta"]
+                while True:
+                    sentence, buffer = handle_sentence_endings(buffer)
+                    if not sentence:
+                        break
+                    if not first_sentence:
+                        logger.info("LLM First sentence sent.")
+                        first_sentence = True
+                    yield sentence
+            elif event.type == "final":
+                # Text that never reached a terminator used to be dropped silently.
+                tail = buffer.strip()
+                buffer = ""
+                if tail:
+                    yield tail
+                logger.info("LLM Finished streaming.")
+                if event.data["stop_reason"] == "llm_error":
+                    print("LLM Error: the language model could not be reached.")
+    except Exception as e:  # keep the voice loop alive, as before
+        logger.exception("LLM turn failed")
         print(f"LLM Error: {e}")
+
+
+def update_conversation_history(user_input, assistant_response, *, thread_id: str = DEFAULT_THREAD):
+    """Legacy helper: append an exchange to the runtime's conversation context."""
+    runtime = get_runtime()
+    coro = runtime.context.record(thread_id, user_input, assistant_response, principal="jarvis")
+    try:
+        asyncio.get_running_loop().create_task(coro)
+    except RuntimeError:
+        asyncio.run(coro)
 
 
 async def main():
