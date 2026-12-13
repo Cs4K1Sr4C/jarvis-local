@@ -83,13 +83,14 @@ BUILTIN_TEMPLATES = (
         "researcher", "researcher", "Gathers information with read-only tools and reports findings with sources.",
         "You research. Use the available tools to gather facts, prefer several independent sources, and "
         "report findings with where each came from. Never guess." + _BRIEF,
-        tools=_READ_TOOLS, capabilities=("network", "mcp:*"), memory="shared", builtin=True,
+        tools=_READ_TOOLS + ("recall", "remember"), capabilities=("network", "mcp:*", "memory.read", "memory.write"),
+        memory="shared", builtin=True,
     ),
     AgentTemplate(
         "analyst", "analyst", "Analyses data and results it is given; computes exactly with the calculator.",
         "You analyse the material you are given. Use calculate for every number you derive. State "
         "assumptions and uncertainty." + _BRIEF,
-        tools=("calculate", "get_current_time"), memory="shared", builtin=True,
+        tools=("calculate", "get_current_time", "recall"), capabilities=("memory.read",), memory="shared", builtin=True,
     ),
     AgentTemplate(
         "coder", "coder", "Writes and tests small pure functions as sandboxed tools.",
