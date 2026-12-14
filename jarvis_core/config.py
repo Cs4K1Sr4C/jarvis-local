@@ -89,6 +89,10 @@ class MeshConfig:
     max_children: int = 4
     max_delegations_per_task: int = 8
     child_budget_fraction: float = 0.5
+    # Offer the delegation tools to the root voice assistant. Off by default:
+    # small local models answer faster and more reliably with fewer tools.
+    assistant_can_delegate: bool = False
+    task_history: int = 500
 
 
 @dataclass(frozen=True)
@@ -111,6 +115,11 @@ class MemoryConfig:
     dedup_threshold: float = 0.85
     summary_max_chars: int = 700
     tool_digest_chars: int = 600
+    # "extractive" never calls a model; "llm" asks the chat model and falls
+    # back to extractive when it is unavailable or returns nothing useful.
+    summarizer: str = "extractive"
+    # Offer remember / recall to the root assistant (and so to agents it delegates to).
+    assistant_tools: bool = False
 
 
 @dataclass(frozen=True)
@@ -183,6 +192,7 @@ _ENUMS = {
     ("llm", "tool_protocol"): {"auto", "native", "bracket", "none"},
     ("loop", "strategy"): {"direct", "react", "plan_execute"},
     ("tools", "approval_mode"): {"ask", "auto_readonly", "auto"},
+    ("memory", "summarizer"): {"extractive", "llm"},
 }
 
 _POSITIVE = {

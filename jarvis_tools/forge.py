@@ -533,6 +533,7 @@ class DynamicToolFactory:
             capabilities=set(definition["capabilities"]) | provider.capabilities(definition, self),
             timeout_s=definition.get("timeout_s"), idempotent=effects in ("none", "read"),
             source="dynamic", tags=tuple(definition["tags"]) + (definition["kind"],),
+            orchestrates=definition["kind"] == "composite",
         )
 
     # -- lifecycle --------------------------------------------------------

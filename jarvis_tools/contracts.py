@@ -39,6 +39,10 @@ class ToolSpec:
     source: str = "builtin"  # builtin | dynamic | mcp | mesh
     tags: Tuple[str, ...] = ()
     enabled: bool = True
+    # The call only coordinates other calls (a composite tool, a delegation).
+    # It does not occupy a global execution slot: if it did, enough of them
+    # running at once would starve the very calls they are waiting for.
+    orchestrates: bool = False
 
     def __post_init__(self):
         if self.side_effects not in SIDE_EFFECTS:
@@ -71,7 +75,7 @@ class ToolSpec:
             "timeout_s": self.timeout_s, "retries": self.retries, "idempotent": self.idempotent,
             "max_concurrency": self.max_concurrency, "resource_keys": list(self.resource_keys),
             "requires_approval": self.requires_approval, "source": self.source,
-            "tags": list(self.tags), "enabled": self.enabled,
+            "tags": list(self.tags), "enabled": self.enabled, "orchestrates": self.orchestrates,
         }
 
 

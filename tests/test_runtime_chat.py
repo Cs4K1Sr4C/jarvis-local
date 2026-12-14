@@ -43,6 +43,10 @@ def test_history_uses_valid_roles_and_keeps_the_last_three_exchanges(runtime_fac
 
     run(scenario())
     sent = runtime.llm.calls[-1]["messages"]
+    # Older turns may come back as one recalled-memory block; the verbatim window is unchanged.
+    recalled = [m for m in sent if m["role"] == "system"]
+    assert len(recalled) <= 1 and all(m["content"].startswith("[MEMORY]") for m in recalled)
+    sent = [m for m in sent if m["role"] != "system"]
     assert {m["role"] for m in sent} == {"user", "assistant"}, "roles must be lowercase for the chat API"
     assert [m["content"] for m in sent] == ["question 1", "Answer 1.", "question 2", "Answer 2.",
                                            "question 3", "Answer 3.", "question 4"]

@@ -158,9 +158,10 @@ class _Stop(Exception):
 class _Run:
     """Mutable state of one loop run."""
 
-    def __init__(self, policy: LoopPolicy, control: ExecutionControl):
+    def __init__(self, policy: LoopPolicy, control: ExecutionControl, inbox=None):
         self.policy = policy
         self.control = control
+        self.inbox = inbox
         self.started = time.monotonic()
         self.deadline = self.started + policy.deadline_s
         self.result = LoopResult()
@@ -174,6 +175,11 @@ class _Run:
     async def guard(self, messages: list) -> None:
         """Checkpoint + limit checks before a model call."""
         await self.control.checkpoint()
+        if self.inbox is not None:
+            # Messages from a supervisor or peer join the conversation at a
+            # turn boundary, never in the middle of a tool exchange.
+            for note in self.inbox():
+                messages.append({"role": "user", "content": note})
         if time.monotonic() >= self.deadline:
             raise _Stop("deadline")
         if self.result.iterations >= self.policy.max_iterations:
@@ -197,14 +203,17 @@ class AgentLoop:
         policy: LoopPolicy,
         control: Optional[ExecutionControl] = None,
         depth: int = 0,
+        inbox=None,
     ) -> AsyncIterator[LoopEvent]:
         """Run to completion, yielding events; the last event is always ``final``.
 
         ``messages`` is extended in place with the assistant/tool turns the
         loop produces, so a caller can checkpoint or resume a conversation.
+        ``inbox`` is a callable returning messages that arrived for this agent
+        since the last model turn.
         """
         control = control or ExecutionControl()
-        run = _Run(policy, control)
+        run = _Run(policy, control, inbox)
         strategy = policy.strategy
         protocol = "none"
         with self.obs.span("agent-loop", "loop", strategy=strategy, model=model, principal=principal) as scope:
