@@ -23,6 +23,9 @@ from jarvis_agents.llm import (  # noqa: F401  (re-exported for backward compati
 )
 from jarvis_agents.runtime import DEFAULT_THREAD, get_runtime
 from jarvis_llm.tools.tools import get_user_info, get_weather_report, play_song
+from jarvis_speech.chunking import (  # noqa: F401  (the splitter lives with the speech pipeline now)
+    ABBREV_SUFFIXES, CLOSERS, TERMINATORS, handle_sentence_endings,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -38,24 +41,6 @@ tool_registry = {
     "get_weather_report": get_weather_report,
     "play_song": play_song,
 }
-
-TERMINATORS = {".", "!", "?"}
-CLOSERS = {'"', "'", ")", "]", "}"}
-
-ABBREV_SUFFIXES = (
-    "mr.",
-    "mrs.",
-    "ms.",
-    "dr.",
-    "jr.",
-    "sr.",
-    "e.g.",
-    "i.e.",
-    "vs.",
-    "etc.",
-    "approx.",
-)
-
 
 def __getattr__(name):
     # ``conversation_history`` used to be a module-level list; expose the live
@@ -86,62 +71,6 @@ def detect_and_handle_tool_call(response_text):
     except Exception:
         logger.info(f"LLM Error while executing tool {call['name']}.")
         return None
-
-
-def handle_sentence_endings(buf: str):
-    """Split the first complete sentence off ``buf``.
-
-    Returns ``(sentence, remaining)``, or ``(None, buf)`` while no sentence is
-    complete. Decimals, ellipses and common abbreviations do not end a sentence.
-    """
-    if not buf:
-        return None, buf
-
-    n = len(buf)
-    i = 0
-
-    while i < n:
-        ch = buf[i]
-
-        if ch in TERMINATORS:
-            if (
-                ch == "."
-                and i > 0
-                and i + 1 < n
-                and buf[i - 1].isdigit()
-                and buf[i + 1].isdigit()
-            ):
-                i += 1
-                continue
-
-            if ch == "." and i + 1 < n and buf[i + 1] == ".":
-                # consume the whole run of dots
-                k = i + 2
-                while k < n and buf[k] == ".":
-                    k += 1
-                i = k
-                continue
-
-            j = i + 1
-            while j < n and buf[j] in CLOSERS:
-                j += 1
-
-            sentence = buf[:j].strip()
-
-            lower = sentence.lower()
-            if lower.endswith(ABBREV_SUFFIXES):
-                # Not a sentence end: keep scanning. (Returning here used to
-                # stall the stream for good — the abbreviation is found again
-                # on every later call, so nothing after it was ever spoken.)
-                i = j
-                continue
-
-            remaining = buf[j:].lstrip()
-            return sentence, remaining
-
-        i += 1
-
-    return None, buf
 
 
 async def chat_with_jarvis(input_text: str, *, thread_id: str = DEFAULT_THREAD,
