@@ -355,6 +355,8 @@ class InferenceGateway:
         route = self._route(model or "@default", None, context, category=category, workload=workload, language=language)
         meta = self._meta(context, route)
         errors, blocked = [], False
+        if operation == "transcribe":
+            kwargs["language"] = language  # the engine needs it too, not only the router
         for candidate in route.candidates[:_MAX_CANDIDATES]:
             manifest = candidate.manifest
             try:

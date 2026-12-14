@@ -94,7 +94,7 @@ def test_assignments_are_validated_versioned_and_operator_only(tmp_path):
     with pytest.raises(NotFound):
         ai.assignments.set_workload("code", {"model": "ghost"}, by=OPERATOR)
     with pytest.raises(SchemaValidationError):
-        ai.assignments.set_workload("embeddings", {"model": "huge"}, by=OPERATOR)  # wrong kind of model
+        ai.assignments.set_workload("embedding", {"model": "huge"}, by=OPERATOR)  # wrong kind of model
     with pytest.raises(SchemaValidationError):
         ai.assignments.set_agent("zeus", {"primary": "huge", "sudo": True}, by=OPERATOR)
     first = ai.assignments.set_workload("code", {"model": "huge", "fallback": ["tiny"]}, by=OPERATOR)

@@ -111,6 +111,18 @@ class LocalAI:
         self._register_default()
         for entry in self.settings.get("runtimes", []):
             self._attach_runtime(entry)
+        from jarvis_ai.speech import FasterWhisperProvider, InteractionProfiles, PiperProvider
+
+        self.voice = InteractionProfiles(self.settings, self.registry)
+        self.gateway.add_provider(FasterWhisperProvider())
+        self.gateway.add_provider(PiperProvider(allowed=tuple(cfg.launchers)))
+        from jarvis_ai.bench import BenchmarkEngine
+        from jarvis_ai.multimodal import MultimodalService
+
+        self.multimodal = MultimodalService(self.gateway)
+        self.benchmarks = BenchmarkEngine(self, db, obs)
+        self.rag = None  # set by attach_memory when persistent memory is enabled
+        self.loop: Optional[asyncio.AbstractEventLoop] = None
         self.started = False
         self.last_scan: Optional[dict] = None
 
@@ -139,7 +151,7 @@ class LocalAI:
         if self.started:
             return
         self.started = True
-        loop = asyncio.get_running_loop()
+        self.loop = loop = asyncio.get_running_loop()
         await loop.run_in_executor(None, self.monitor.sample)
         self.monitor.start()
         self.resources.start()
@@ -158,6 +170,55 @@ class LocalAI:
         await self.monitor.stop()
         await self.resources.close()
         await self.runtimes.close()
+
+    def call_sync(self, coroutine, timeout: Optional[float] = None):
+        """Run a gateway call from a worker thread (the speech pipeline's threads) and wait for it."""
+        loop = self.loop
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if loop is None or loop is running:
+            coroutine.close()
+            raise ModelUnavailable("local speech engines are used from the speech pipeline's worker threads, after the runtime has started")
+        return asyncio.run_coroutine_threadsafe(coroutine, loop).result(timeout or self.cfg.request_timeout_s * 2)
+
+    def speech_engines(self) -> tuple:
+        """(recognition provider, synthesis provider) for the existing speech registries."""
+        from jarvis_ai.speech import LocalRecognitionProvider, LocalSynthesisProvider
+
+        return LocalRecognitionProvider(self), LocalSynthesisProvider(self)
+
+    def embedder(self, fallback):
+        """The memory store's embedder: a registered local embedding model when one is assigned, else ``fallback``."""
+        from jarvis_ai.rag import GatewayEmbedder
+
+        return GatewayEmbedder(self, fallback)
+
+    def attach_memory(self, memory) -> None:
+        from jarvis_ai.rag import LocalRAG
+
+        self.rag = LocalRAG(self, memory, self._obs)
+
+    def attach_speech(self, synthesis_registry) -> None:
+        """Offer the local TTS engine to the speech pipeline; the active interaction profile decides whether it goes first."""
+        engine = self.speech_engines()[1]
+
+        def order(*_):
+            synthesis_registry.register(engine, default=bool(self.voice.active()["local_tts"]))
+
+        order()
+        self._obs.bus.subscribe(lambda e: order() if e.data.get("key") == "voice_interaction" else None, types=("ai.settings",))
+
+    def recorder_options(self) -> dict:
+        """Keyword arguments for the microphone recorder, from the active interaction profile."""
+        from jarvis_ai.speech import InteractionProfiles
+
+        profile = self.voice.active()
+        options = InteractionProfiles.endpointing(profile)
+        if profile["local_asr"]:
+            options["provider"] = self.speech_engines()[0]
+        return options
 
     # -- models -----------------------------------------------------------
     async def scan(self, *, by: str, directories: Optional[List[str]] = None) -> dict:
