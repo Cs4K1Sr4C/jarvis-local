@@ -168,6 +168,7 @@ class _Run:
         self.seen: Counter = Counter()
         self.consecutive_errors = 0
         self.last: tuple = ("", [])  # (text, tool calls) of the latest model turn
+        self.principal: Optional[str] = None
 
     def remaining_tokens(self) -> int:
         return self.policy.token_budget - self.result.tokens
@@ -214,6 +215,7 @@ class AgentLoop:
         """
         control = control or ExecutionControl()
         run = _Run(policy, control, inbox)
+        run.principal = principal
         strategy = policy.strategy
         protocol = "none"
         with self.obs.span("agent-loop", "loop", strategy=strategy, model=model, principal=principal) as scope:
@@ -255,7 +257,10 @@ class AgentLoop:
             self.obs.emit("llm.start", {"purpose": purpose, "model": model})
             first = None
             started = time.monotonic()
-            async for chunk in self.llm.chat(messages, model=model, tools=schemas, protocol=protocol):
+            extra = {"context": {"purpose": purpose, "principal": run.principal}} if getattr(self.llm, "accepts_context", False) else {}
+            async for chunk in self.llm.chat(messages, model=model, tools=schemas, protocol=protocol, **extra):
+                if getattr(chunk, "model", None):
+                    scope.set(served_by=chunk.model)
                 if chunk.text:
                     if first is None:
                         first = round((time.monotonic() - started) * 1000.0, 1)

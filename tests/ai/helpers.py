@@ -160,3 +160,30 @@ def kernel_parts(tmp_path, smi=None, **ai):
 
 
 __all__ = ["RuntimeFailure", "GPU"]
+
+
+def make_ai(tmp_path, *, smi=None, llm=None, pantheon=None, **ai):
+    """A real runtime (scripted default model, fake nvidia-smi) with the Local AI kernel in the path."""
+    from jarvis_agents.runtime import JarvisRuntime
+    from tests.support import RoutedLLM
+
+    ai.setdefault("monitor_interval_s", 0)
+    ai.setdefault("min_residency_s", 0)
+    config = {"home": str(tmp_path), "ai": ai, "tools": {"approval_mode": "auto"},
+              "pantheon": dict({"llm_planning": False, "heartbeat_s": 0, "message_backoff_s": 0.005, "hitl_timeout_s": 2.0}, **(pantheon or {}))}
+    runtime = JarvisRuntime(build_config(config), llm=llm or RoutedLLM(lambda messages, tools: "base model answer"), db=Database(":memory:"))
+    runtime.ai.monitor.detector = detector(smi or FakeSmi(gpu()))
+    runtime.ai.detector = runtime.ai.monitor.detector
+    runtime.ai.monitor.sample()
+    events = []
+    runtime.obs.bus.subscribe(lambda e: events.append((e.type, e.data)), types=("ai",))
+    return runtime, runtime.ai, events
+
+
+async def collect(stream):
+    text, calls, model = [], [], None
+    async for chunk in stream:
+        text.append(chunk.text)
+        calls.extend(chunk.tool_calls)
+        model = getattr(chunk, "model", model)
+    return "".join(text), calls, model
