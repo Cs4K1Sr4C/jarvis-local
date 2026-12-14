@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>JARVIS · Operations</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand"><span class="mark" aria-hidden="true"></span><span>JARVIS</span><small>operations</small></div>
+  <nav id="nav" aria-label="Sections"></nav>
+  <div class="status">
+    <span id="conn" class="pill off" role="status">offline</span>
+    <button id="stop-all" class="btn danger ghost" title="Stop every running task and workflow">Stop all</button>
+  </div>
+</header>
+<div id="banner" class="banner" hidden></div>
+<main id="view" tabindex="-1"></main>
+<aside id="drawer" class="drawer" hidden aria-label="Details"></aside>
+<div id="toasts" class="toasts" aria-live="polite"></div>
+<script src="app.js"></script>
+</body>
+</html>
