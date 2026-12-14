@@ -86,7 +86,7 @@ class ToolPermissionManager:
             if parent_grant is None:
                 raise PermissionDenied(f"'{parent}' holds no grant and cannot delegate")
             requested = frozenset(capabilities)
-            missing = requested - self.effective_capabilities(parent)
+            missing = self.missing_capabilities(parent, requested)
             if missing:
                 raise PermissionDenied(
                     f"'{parent}' cannot delegate capabilities it does not hold: {sorted(missing)}"
@@ -123,11 +123,33 @@ class ToolPermissionManager:
             current = g.parent
         return chain
 
+    def missing_capabilities(self, principal: str, required: Iterable[str]) -> set:
+        """Capabilities in ``required`` that ``principal`` does not effectively hold.
+
+        Every grant in the chain must cover a capability, either literally or
+        through a glob it holds (``mcp:*`` covers ``mcp:files``). An
+        administrator root covers everything.
+        """
+        with self._lock:
+            chain = self._chain(principal)
+        missing = set()
+        for capability in required:
+            for g in chain:
+                if g.admin and g.parent is None:
+                    continue
+                if not any(fnmatch.fnmatchcase(capability, held) for held in g.capabilities):
+                    missing.add(capability)
+                    break
+        return missing
+
     def effective_capabilities(self, principal: str) -> frozenset:
+        """Capability patterns common to the whole grant chain (for display)."""
         with self._lock:
             chain = self._chain(principal)
         caps = chain[0].capabilities
         for g in chain[1:]:
+            if g.admin and g.parent is None:
+                continue
             caps = caps & g.capabilities
         return caps
 
@@ -143,7 +165,7 @@ class ToolPermissionManager:
             if not g.matches(spec.name):
                 who = "it" if g.principal == principal else f"its ancestor '{g.principal}'"
                 raise PermissionDenied(f"'{principal}' may not call '{spec.name}' ({who} holds no matching grant)")
-        missing = spec.capabilities - self.effective_capabilities(principal)
+        missing = self.missing_capabilities(principal, spec.capabilities)
         if missing:
             raise PermissionDenied(
                 f"'{principal}' lacks capabilities {sorted(missing)} required by '{spec.name}'"

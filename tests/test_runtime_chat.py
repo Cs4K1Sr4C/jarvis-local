@@ -100,3 +100,27 @@ def test_ui_escaping_contract():
     literal = json.dumps(hostile)
     assert json.loads(literal) == hostile
     assert "\n" not in literal and literal.startswith('"') and literal.endswith('"')
+
+
+def test_runtime_wires_forge_and_mcp_with_least_privilege(runtime_factory, tmp_path):
+    import sys
+
+    from jarvis_agents.runtime import ASSISTANT, OPERATOR
+    from tests.test_mcp import stdio_definition
+
+    runtime = runtime_factory([[("mcp__toolbox__calculate", {"expression": "5 * 5"})], "Twenty-five, sir."])
+    assert not runtime.permissions.is_admin(ASSISTANT) and runtime.permissions.is_admin(OPERATOR)
+    offered = {s.name for s in runtime.engine.visible_tools(ASSISTANT)}
+    assert "calculate" in offered and not any(n.startswith("forge_") for n in offered), \
+        "the assistant cannot forge tools unless tools.allow_agent_forging is set"
+
+    async def scenario():
+        await runtime.start()
+        runtime.mcp.create(stdio_definition(tmp_path), created_by=OPERATOR)
+        await runtime.mcp.enable("toolbox", by=OPERATOR)
+        out = await sentences("five squared?")
+        await runtime.close()
+        return out
+
+    assert run(scenario()) == ["Twenty-five, sir."]
+    assert "mcp__toolbox__calculate" in runtime.llm.calls[0]["tools"], "enabled MCP tools are offered to the assistant"
