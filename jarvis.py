@@ -56,7 +56,7 @@ async def run_blocking(fn, *args, **kwargs):
     return await future
 
 
-async def reply(runtime, user_input, show, pipeline=None, *, thread_id="main"):
+async def reply(runtime, user_input, show, pipeline=None, *, thread_id="main", voice_input=False):
     """Answer one turn: stream the model's text to the display and, with ``pipeline``, to speech.
 
     Text goes to the speech pipeline as it streams, so synthesis of the first
@@ -81,6 +81,12 @@ async def reply(runtime, user_input, show, pipeline=None, *, thread_id="main"):
                 show(chunk.display_text)
 
     stop_reason = None
+    listening = threading.Event()
+    ai = getattr(runtime, "ai", None)
+    if pipeline is not None and voice_input and ai is not None and ai.voice.active()["barge_in"]:
+        from jarvis_ai.speech import watch_microphone
+
+        watch_microphone(ai.voice.active(), interrupt_reply, listening)  # talking over the answer stops it
     try:
         async for event in runtime.respond(user_input, thread_id=thread_id):
             if shutdown_event.is_set():
@@ -109,6 +115,7 @@ async def reply(runtime, user_input, show, pipeline=None, *, thread_id="main"):
         while not await run_blocking(pipeline.wait_idle, 0.1, playback=False):
             if shutdown_event.is_set():
                 break
+    listening.set()
 
 
 def interrupt_reply() -> bool:
@@ -178,7 +185,8 @@ def run_jarvis_logic(
                         print(f"JARVIS: {text}")
 
                 await reply(get_runtime(), user_input, show,
-                            jarvis_tts.pipeline if output_voice_enabled else None)
+                            jarvis_tts.pipeline if output_voice_enabled else None,
+                            voice_input=input_voice_enabled and not push_to_talk_enabled)
 
         except (KeyboardInterrupt, EOFError):
             logger.info("Shutdown: conversation loop interrupted.")
@@ -249,9 +257,12 @@ def main():
             profiles=VoiceProfileManager(runtime.db),
         )
         runtime.services["speech"] = jarvis_tts.pipeline
+        if runtime.ai is not None:
+            runtime.ai.attach_speech(jarvis_tts.providers)  # local TTS models, chosen by the voice interaction profile
 
     if input_voice_enabled:
-        jarvis_stt = JarvisSTT(shutdown_event=shutdown_event)
+        # Endpointing, and whether a registered local ASR model does the listening, come from the voice interaction profile.
+        jarvis_stt = JarvisSTT(shutdown_event=shutdown_event, **(runtime.ai.recorder_options() if runtime.ai is not None else {}))
 
     if ui_enabled:
         jarvis_ui = JarvisUI(

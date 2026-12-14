@@ -13,7 +13,7 @@ from jarvis_memory.distiller import MemoryDistiller
 from jarvis_memory.embeddings import Embedder, HashingEmbedder
 from jarvis_memory.keyword_index import KeywordIndex
 from jarvis_memory.models import (
-    PINNED_KINDS, CompactionReport, ContextBundle, MemoryEntry, MemoryHit, agent_scope, thread_scope,
+    KINDS, PINNED_KINDS, CompactionReport, ContextBundle, MemoryEntry, MemoryHit, agent_scope, thread_scope,
 )
 from jarvis_memory.policy import DEFAULT_PRINCIPAL, MemoryAccessPolicy
 from jarvis_memory.repository import MemoryRepository
@@ -262,6 +262,7 @@ class MemoryManager:
                 exclude.update(item.source_ids)
             retrieved = await self.retrieval.search(RetrievalQuery(
                 text=query, scopes=search_scopes, top_k=self.config.retrieval_top_k,
+                kinds=[k for k in KINDS if k != "document"],  # documents reach a prompt only through the fenced retrieval path
                 min_score=self.config.retrieval_min_score, token_budget=budget, exclude_ids=exclude,
             )) if query.strip() else []
 

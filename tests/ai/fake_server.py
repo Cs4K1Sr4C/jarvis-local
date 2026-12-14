@@ -14,6 +14,8 @@ class FakeServer:
         self.models, self.chunk_delay = dict(models), chunk_delay
         self.requests: list = []
         self.disconnects = 0
+        self.transcript = {"text": "guten morgen", "language": "de", "segments": [{"start": 0.0, "end": 0.8, "text": "guten morgen"}]}
+        self.speech = lambda body: b"RIFF" + body["input"].encode()
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -49,9 +51,11 @@ class FakeServer:
                         scores = [sum(w in d.lower() for w in body["query"].lower().split()) for d in body["documents"]]
                         return self._json(200, {"results": [{"index": i, "relevance_score": float(s)} for i, s in enumerate(scores)]})
                     if self.path == "/v1/audio/transcriptions":
-                        return self._json(200, {"text": "guten morgen", "language": "de", "segments": [{"start": 0.0, "end": 0.8, "text": "guten morgen"}]})
+                        return self._json(200, outer.transcript)
                     if self.path == "/v1/audio/speech":
-                        return self._json(200, None, raw=b"RIFF" + body["input"].encode(), kind="audio/wav")
+                        return self._json(200, None, raw=outer.speech(body), kind="audio/wav")
+                    if self.path == "/v1/images/edits":
+                        return self._json(200, {"data": [{"b64_json": base64.b64encode(b"PNG:edited").decode()}]})
                     if self.path == "/v1/images/generations":
                         return self._json(200, {"data": [{"b64_json": base64.b64encode(b"PNG:" + body["prompt"].encode()).decode()}]})
                 except Fail as exc:

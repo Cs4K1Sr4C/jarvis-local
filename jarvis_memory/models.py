@@ -9,6 +9,7 @@ from jarvis_memory.text import estimate_tokens
 KINDS = (
     "message", "summary", "fact", "decision", "constraint", "task",
     "tool_result", "entity", "relation", "note",
+    "document",  # a chunk of an ingested document: reference material, retrieved explicitly and never recalled as memory
 )
 
 # Kinds that represent standing commitments. They are pinned into every context
