@@ -21,7 +21,8 @@ from jarvis_agents.runtime import ASSISTANT, OPERATOR, JarvisRuntime
 logger = logging.getLogger(__name__)
 
 _STATUS = {"not_found": 404, "permission_denied": 403, "schema_invalid": 400, "config_invalid": 400,
-           "budget_exceeded": 429, "unsupported_control": 409, "invalid_transition": 409, "unavailable": 503}
+           "budget_exceeded": 429, "unsupported_control": 409, "invalid_transition": 409, "unavailable": 503,
+           "offline_violation": 403, "model_unavailable": 503, "insufficient_resources": 503, "runtime_failed": 502}
 
 Handler = Callable[..., Awaitable[Any]]
 
@@ -100,6 +101,9 @@ class ControlAPI:
         from jarvis_ops.pantheon_api import PantheonAPI
 
         self.pantheon = PantheonAPI(self)
+        from jarvis_ops.ai_api import LocalAIAPI
+
+        self.local_ai = LocalAIAPI(self)
 
     def _route(self, method: str, pattern: str, handler: Handler) -> None:
         regex = re.compile("^" + re.sub(r"\{(\w+)\}", r"(?P<\1>[^/]+)", pattern) + "$")
@@ -158,9 +162,18 @@ class ControlAPI:
             "speech": speech.stats() if speech is not None else None,
             "memory": self._memory_stats(),
             "pantheon": self._pantheon_stats(),
+            "ai": self._ai_stats(),
             "controls": {level: list(actions) for level, actions in CONTROLS.items()},
             "approval": {"mode": rt.approvals.mode, "has_approver": rt.approvals.has_approver},
         }
+
+    def _ai_stats(self):
+        ai = getattr(self.rt, "ai", None)
+        if ai is None:
+            return None
+        gateway = ai.gateway
+        return {"mode": ai.policy.mode(), "profile": ai.router.profile, "pressure": ai.monitor.pressure(), "loaded": ai.resources.loaded(),
+                "active": len(gateway.active), "totals": dict(gateway.totals), "models": len(ai.registry.list())}
 
     def _memory_stats(self):
         if self.rt.memory is None:
