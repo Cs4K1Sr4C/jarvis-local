@@ -151,6 +151,21 @@ class Assignments:
             data["agents"][agent] = entry
         return self._settings.set(self.KEY, data, by=by, note=note or f"agent {agent}")
 
+    def apply(self, plan: dict, *, by: str, note: str = "") -> int:
+        """Merge a whole plan ({"workloads": …, "agents": …}) as one validated, reversible version."""
+        data = self.get()
+        for workload, entry in (plan.get("workloads") or {}).items():
+            if workload not in WORKLOADS:
+                raise SchemaValidationError(f"unknown workload '{workload}'")
+            for model_id in [entry.get("model")] + list(entry.get("fallback") or []):
+                self._check(model_id, WORKLOADS[workload])
+            data["workloads"][workload] = entry
+        for agent, entry in (plan.get("agents") or {}).items():
+            for slot in AGENT_SLOTS:
+                self._check(entry.get(slot), "embedding" if slot == "embedding" else "llm")
+            data["agents"][agent] = entry
+        return self._settings.set(self.KEY, data, by=by, note=note or "plan applied")
+
     def history(self) -> List[dict]:
         return [{k: v for k, v in h.items() if k != "value"} for h in self._settings.history(self.KEY)]
 
@@ -189,7 +204,7 @@ class ModelRouter:
         if tps:
             return min(1.0, tps / 120.0)
         size_gb = ((manifest.memory.get("measuredMB") or manifest.memory.get("weightsMB") or 0) or (manifest.files.get("sizeBytes") or 0) / 2**20) / 1024
-        return 1.0 / (1.0 + size_gb / 6.0) if size_gb else 0.5  # a prior: smaller models answer sooner
+        return 0.5 / (1.0 + size_gb / 6.0) if size_gb else 0.25  # a prior, kept below what a measurement can earn: smaller models answer sooner
 
     def _readiness(self, manifest: ModelManifest) -> tuple:
         if manifest.status in ("loaded", "executing", "idle"):

@@ -612,7 +612,7 @@ RENDER.approvals = () => {
 
 // --------------------------------------------------------------------- boot
 function route() {
-  const id = (location.hash.match(/^#\/(\w+)/) || [])[1];
+  const id = (location.hash.match(/^#\/(\w+)/) || [])[1];  // a view may use further segments (#/ai/models)
   store.view = VIEWS.some(([v]) => v === id) ? id : "overview";
   closeDrawer();
   refresh(true);

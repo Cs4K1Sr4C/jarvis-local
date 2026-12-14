@@ -45,6 +45,7 @@ flowchart TB
 | `jarvis_memory` | Thread history, hierarchical summaries, hybrid search, scoped long-term memory, retention |
 | `jarvis_speech` | Sentence chunking, emotion estimate, prosody planning, voice profiles, DSP, pipeline |
 | `jarvis_pantheon` | The ten-agent mesh: manifests, relevance routing, message bus, mission state, workflow hexagon, governance triangle — see [pantheon.md](pantheon.md) |
+| `jarvis_ai` | Local AI: hardware, model registry, GPU resource manager, router, inference gateway and runtime adapters, local speech/vision/retrieval, benchmarks — see [local-ai.md](local-ai.md) |
 | `jarvis_ops` | Control API, local HTTP server, dashboard and Pantheon Control Center, scripted demo |
 
 ## One turn

@@ -191,6 +191,14 @@ assistant as before; turns that need several domains become a mission.
 
 ![Pantheon Control Center](docs/dashboard/20-pantheon-live.png)
 
+### Local AI
+
+`jarvis_ai` manages local models as resources: NVIDIA hardware detection and monitoring, a model registry with integrity checks, runtime adapters (Ollama, any OpenAI-compatible server such as vLLM or llama.cpp, faster-whisper, Piper), VRAM-aware loading and eviction, per-agent and per-workload model assignment, local speech and document retrieval, and an offline-strict mode that fails closed instead of reaching outside the machine. The dashboard's **Local AI** view controls all of it. See [docs/local-ai.md](docs/local-ai.md).
+
+![Local AI hardware view](docs/dashboard/23-local-ai-hardware.png)
+
+Note: runtime endpoints that are not on this machine (including a remote `OLLAMA_HOST`) now require `"ai": {"allow_external": true}` in the configuration.
+
 ## Building a Windows Executable
 
 You can package **JARVIS Local** into a standalone Windows executable using PyInstaller.

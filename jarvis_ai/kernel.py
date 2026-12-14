@@ -230,6 +230,24 @@ class LocalAI:
         self.last_scan.update(roots=roots, at=time.time())
         return self.last_scan
 
+    async def load(self, model_id: str, *, by: str) -> dict:
+        """Load a model now (warm-up) instead of on first use. Same checks as an inference request."""
+        if not self._is_admin(by):
+            raise PermissionDenied("only the operator may load models by hand")
+        manifest = self.registry.get(model_id)
+        route = self.router.route(manifest.id)
+        candidate = next((c for c in route.candidates if c.manifest.id == manifest.id), None)
+        if candidate is None:
+            raise ModelUnavailable(f"{manifest.id} cannot be loaded: {route.rejected.get(manifest.id, 'not selectable')}")
+        provider = await self.gateway._admit(candidate)
+        slot = await self.resources.ensure_loaded(self.registry.get(manifest.id), provider)
+        return slot.to_dict()
+
+    async def unload(self, model_id: str, *, by: str) -> None:
+        if not self._is_admin(by):
+            raise PermissionDenied("only the operator may unload models by hand")
+        await self.resources.unload(self.registry.get(model_id).id, reason=f"unloaded by {by}")
+
     async def acquire(self, url: str, *, sha256: str, by: str, filename: Optional[str] = None,
                       fetch: Callable[[str, str], None] = _fetch) -> dict:
         """Download a model file from an approved source, verify it, then register it. Never part of inference."""
@@ -429,6 +447,7 @@ class LocalAI:
             data["fit"] = {"managed": plan["managed"], "fits": plan["fits"], "reason": plan["reason"], "needMB": plan["needMB"],
                            "basis": "measured" if manifest.memory.get("measuredMB") else "estimated"}
             data["stats"] = self.gateway.stats.get(manifest.id)
+            data["status"], data["backend"] = manifest.status, manifest.backend
             out.append(data)
         return out
 
