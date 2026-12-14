@@ -89,6 +89,12 @@ class JarvisRuntime:
         self.model = llm_cfg.model
         self.loop_runner = AgentLoop(self.llm, self.engine, self.obs)
         self.policy = LoopPolicy.from_config(self.config.loop, tools)
+        self.memory = None
+        if context is None and self.config.memory.enabled:
+            context = self._build_memory()
+            if self.config.memory.assistant_tools:
+                assistant_caps += ["memory.read", "memory.write"]
+                self.permissions.grant(ASSISTANT, tools=["*"], capabilities=assistant_caps)
         self.context: ContextProvider = context or RecentTurnsContext(self.config.memory.recent_turns)
 
         self.forge = DynamicToolFactory(
@@ -114,6 +120,34 @@ class JarvisRuntime:
         self._turn_control: Optional[ExecutionControl] = None
         self._closed = False
 
+    def _build_memory(self) -> ContextProvider:
+        """Persistent memory as the conversation context (imported lazily: it needs numpy)."""
+        from jarvis_memory import LLMSummarizer, MemoryManager, OllamaEmbedder
+        from jarvis_memory.context import MemoryContext, memory_tools
+
+        memory, llm = self.config.memory, self.config.llm
+        summarizer = None
+        if memory.summarizer == "llm":
+            summarizer = LLMSummarizer(lambda prompt: self.llm.complete(prompt, model=self.model))
+        embedder = OllamaEmbedder(llm.embed_model) if llm.embed_model else None
+        self.memory = MemoryManager(memory, self.db, self.obs, embedder=embedder, summarizer=summarizer)
+        for fn in memory_tools(self.memory):
+            self.registry.register(fn.tool_spec, fn)
+        return MemoryContext(self.memory)
+
+    def _share_memory(self, agent) -> None:
+        """Agents get their private scope by default; team templates also their group's shared scope."""
+        if agent.template.memory == "shared" and agent.group:
+            scope = f"shared:{agent.group}"
+            self.memory.policy.grant(agent.id, read=[scope], write=[scope])
+
+    def _retire_memory(self, agent) -> None:
+        self.memory.policy.revoke(agent.id)
+        if agent.ephemeral:
+            # A one-task agent's private notes die with it; what it should
+            # outlive it is what it returned or wrote to a shared scope.
+            self.memory.forget(scope=f"agent:{agent.id}", principal=agent.id)
+
     def _build_mesh(self, assistant_caps: list) -> None:
         """Agents, tasks, delegation, workflows and the supervision controller."""
         mesh = self.config.mesh
@@ -124,6 +158,9 @@ class JarvisRuntime:
             self.agent_templates, self.agents, self.lifecycle, self.permissions, self.obs,
             base_policy=self.policy, default_model=self.model, max_agents=mesh.max_agents,
         )
+        if self.memory is not None:
+            self.agent_factory.on_created(self._share_memory)
+            self.lifecycle.on_terminated(self._retire_memory)
         self.tasks = TaskRepository(self.db, history=mesh.task_history)
         self.task_executor = TaskExecutionManager(self.tasks, self.agents, self.lifecycle, self.loop_runner, self.obs)
         self.delegation = AgentDelegationManager(self.agent_factory, self.agents, self.lifecycle, self.task_executor,
@@ -164,6 +201,11 @@ class JarvisRuntime:
         if pending:
             await asyncio.wait(pending, timeout=5)
         await self.mcp.close()
+        flush = getattr(self.context, "flush", None)
+        if flush is not None:
+            await flush()
+        if self.memory is not None:
+            self.memory.close()
         self.db.close()
 
     # -- conversation -----------------------------------------------------
