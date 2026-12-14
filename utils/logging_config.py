@@ -53,6 +53,7 @@ class AllowOnlyJarvis(logging.Filter):
         "jarvis_memory",
         "jarvis_speech",
         "jarvis_ops",
+        "jarvis_pantheon",
     )
 
     def filter(self, record: logging.LogRecord) -> bool:

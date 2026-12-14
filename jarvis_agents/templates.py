@@ -133,6 +133,10 @@ class AgentRepository:
         db.migrate("agents", self._MIGRATIONS)
         self._builtin = {t.name: t for t in BUILTIN_TEMPLATES}
 
+    def register_builtin(self, template: AgentTemplate) -> None:
+        """Add a code-defined template (used by packages that ship their own agents)."""
+        self._builtin[template.name] = template
+
     def get(self, name: str) -> AgentTemplate:
         if name in self._builtin:
             return self._builtin[name]
