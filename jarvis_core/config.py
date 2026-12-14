@@ -195,6 +195,43 @@ class PantheonConfig:
 
 
 @dataclass(frozen=True)
+class AIConfig:
+    """Local AI infrastructure: hardware, model registry, runtimes, routing (``jarvis_ai``)."""
+
+    enabled: bool = True
+    # Offline-strict: only registered, validated models on loopback runtimes; fail closed, never fall back outward.
+    offline_strict: bool = False
+    # Whether a runtime endpoint outside this machine may be used at all (independent of offline_strict).
+    allow_external: bool = False
+    model_dirs: Tuple[str, ...] = ()  # empty → <home>/models
+    scan_on_start: bool = True
+    verify_checksums: bool = True
+    profile: str = "balanced"  # performance | quality | balanced | memory_constrained | offline_strict
+    # GPU resource management
+    vram_reserve_mb: int = 512  # never planned into: desktop, CUDA context, fragmentation
+    vram_critical: float = 0.92
+    gpu_saturated: float = 0.97
+    temperature_limit_c: int = 87
+    monitor_interval_s: float = 5.0
+    idle_unload_s: float = 600.0
+    min_residency_s: float = 60.0  # a model loaded more recently than this is not evicted
+    max_loaded_models: int = 4
+    default_concurrency: int = 2
+    max_queue: int = 64
+    request_timeout_s: float = 120.0
+    load_timeout_s: float = 180.0
+    # Escalation to a stronger local model when validation fails
+    escalation: bool = True
+    max_escalations: int = 1
+    # Acquisition is separate from inference and off unless explicitly enabled.
+    allow_downloads: bool = False
+    approved_sources: Tuple[str, ...] = ()
+    # Starting local runtime processes (llama-server, vllm …) from the dashboard.
+    allow_launch: bool = False
+    launchers: Tuple[str, ...] = ("llama-server", "vllm", "ollama", "tritonserver", "piper")
+
+
+@dataclass(frozen=True)
 class JarvisConfig:
     version: int = CONFIG_VERSION
     home: str = ""
@@ -208,6 +245,7 @@ class JarvisConfig:
     observability: ObservabilityConfig = field(default_factory=ObservabilityConfig)
     ops: OpsConfig = field(default_factory=OpsConfig)
     pantheon: PantheonConfig = field(default_factory=PantheonConfig)
+    ai: AIConfig = field(default_factory=AIConfig)
 
     @property
     def home_path(self) -> Path:
@@ -229,6 +267,7 @@ _ENUMS = {
     ("pantheon", "routing"): {"auto", "direct", "mission"},
     ("pantheon", "default_merge"): {"exact", "smart", "reviewer", "escalation"},
     ("pantheon", "hitl_risk"): {"low", "medium", "high", "critical"},
+    ("ai", "profile"): {"performance", "quality", "balanced", "memory_constrained", "offline_strict"},
 }
 
 _POSITIVE = {
