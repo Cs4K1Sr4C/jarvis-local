@@ -179,6 +179,18 @@ only state read back from the runtime.
 To explore it without Ollama or audio hardware, run the scripted demo
 (`python -m jarvis_ops.demo`): the runtime is real, only the model is scripted.
 
+### Pantheon
+
+JARVIS operates around **Pantheon**: ten permanent agents (ZEUS, ATHENA, HERMES,
+APOLLO, HEPHAESTUS, DEMETER, ARES, HERA, POSEIDON, ARTEMIS), a workflow layer
+(plan graph, parallel branches, checkpoints, canonical merge, response synthesis)
+and an independent governance layer (policy, risk, human approval, audit ledger,
+secret vault, prompt shield, quarantine). Simple turns are answered by the
+assistant as before; turns that need several domains become a mission.
+[docs/pantheon.md](docs/pantheon.md) has the design, measurements and limits.
+
+![Pantheon Control Center](docs/dashboard/20-pantheon-live.png)
+
 ## Building a Windows Executable
 
 You can package **JARVIS Local** into a standalone Windows executable using PyInstaller.

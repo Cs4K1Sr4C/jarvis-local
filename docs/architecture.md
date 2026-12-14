@@ -44,7 +44,8 @@ flowchart TB
 | `jarvis_agents` | Agent loop, reasoning strategies, templates, mesh, delegation, tasks, workflows, controller |
 | `jarvis_memory` | Thread history, hierarchical summaries, hybrid search, scoped long-term memory, retention |
 | `jarvis_speech` | Sentence chunking, emotion estimate, prosody planning, voice profiles, DSP, pipeline |
-| `jarvis_ops` | Control API, local HTTP server, dashboard, scripted demo |
+| `jarvis_pantheon` | The ten-agent mesh: manifests, relevance routing, message bus, mission state, workflow hexagon, governance triangle — see [pantheon.md](pantheon.md) |
+| `jarvis_ops` | Control API, local HTTP server, dashboard and Pantheon Control Center, scripted demo |
 
 ## One turn
 
