@@ -2,7 +2,6 @@ import asyncio
 import logging
 import threading
 from jarvis_agents.runtime import get_runtime
-from jarvis_llm.jarvis_llm import chat_with_jarvis
 
 from utils.args import (
     parse_arguments,
@@ -57,6 +56,71 @@ async def run_blocking(fn, *args, **kwargs):
     return await future
 
 
+async def reply(runtime, user_input, show, pipeline=None, *, thread_id="main"):
+    """Answer one turn: stream the model's text to the display and, with ``pipeline``, to speech.
+
+    Text goes to the speech pipeline as it streams, so synthesis of the first
+    chunk starts before the model has finished the sentence after it, and the
+    pipeline sees the user's request (context for tone). Without a pipeline the
+    same chunker drives the text display.
+    """
+    from jarvis_speech.chunking import SpeechChunker
+
+    speech = runtime.config.speech
+    chunker = None
+    if pipeline is not None:
+        pipeline.begin_utterance(user_input)
+    else:
+        chunker = SpeechChunker(min_chunk_chars=speech.min_chunk_chars, max_chunk_chars=speech.max_chunk_chars,
+                                first_chunk_max_chars=speech.first_chunk_max_chars)
+        chunker.reset("text")
+
+    def present(chunks):
+        for chunk in chunks:
+            if chunk.display_text:
+                show(chunk.display_text)
+
+    stop_reason = None
+    try:
+        async for event in runtime.respond(user_input, thread_id=thread_id):
+            if shutdown_event.is_set():
+                runtime.stop_current_turn("shutting down")
+            if event.type == "text":
+                present(pipeline.feed_text(event.data["delta"]) if pipeline else chunker.feed(event.data["delta"]))
+            elif event.type == "tool_calls":
+                logger.info("LLM Calling tool(s): %s.", ", ".join(c["name"] for c in event.data["calls"]))
+            elif event.type == "final":
+                stop_reason = event.data["stop_reason"]
+    except JarvisError as exc:
+        logger.error("Turn failed: %s", exc)
+        show(f"I could not complete that: {exc}")
+    finally:
+        if pipeline is not None:
+            if stop_reason == "stopped":
+                pipeline.interrupt()  # the turn was cancelled: stop talking, too
+            else:
+                present(pipeline.end_utterance())
+        else:
+            present(chunker.flush())
+    if stop_reason == "llm_error":
+        show("I cannot reach the language model. Is Ollama running?")
+    if pipeline is not None:
+        # Wait until the audio is queued, staying responsive to shutdown and to a stop request.
+        while not await run_blocking(pipeline.wait_idle, 0.1, playback=False):
+            if shutdown_event.is_set():
+                break
+
+
+def interrupt_reply() -> bool:
+    """Barge-in: cancel the turn in progress and silence speech. Safe from any thread."""
+    runtime = get_runtime()
+    stopped = runtime.stop_current_turn("interrupted")
+    pipeline = runtime.services.get("speech")
+    if pipeline is not None:
+        pipeline.interrupt()
+    return stopped
+
+
 def run_jarvis_logic(
     input_voice_enabled,
     output_voice_enabled,
@@ -65,9 +129,21 @@ def run_jarvis_logic(
     jarvis_ui,
     jarvis_tts,
     jarvis_stt,
+    dashboard_enabled=False,
 ):
     async def handle_conversation():
-        await get_runtime().start()
+        runtime = get_runtime()
+        await runtime.start()
+        ops = None
+        if dashboard_enabled or runtime.config.ops.enabled:
+            from jarvis_ops import OpsServer
+
+            try:
+                ops = OpsServer(runtime)
+                print(f"JARVIS: Operations dashboard at {ops.start()}")
+            except OSError as exc:
+                ops = None
+                print(f"JARVIS: could not start the operations dashboard: {exc}")
         print("JARVIS: Initialized.")
         try:
             while not shutdown_event.is_set():
@@ -92,16 +168,17 @@ def run_jarvis_logic(
                     shutdown_event.set()
                     break
 
-                async for sentence in chat_with_jarvis(user_input):
-                    if shutdown_event.is_set():
-                        break
-                    if ui_enabled:
-                        jarvis_ui.print_message(isUser=False, message=sentence)
-                    elif not ui_enabled:
-                        print(f"JARVIS: {sentence}")
+                if not user_input or not user_input.strip():
+                    continue  # nothing was said (silence, or a recording that held no speech)
 
-                    if output_voice_enabled:
-                        await run_blocking(jarvis_tts.speak, sentence)
+                def show(text):
+                    if ui_enabled:
+                        jarvis_ui.print_message(isUser=False, message=text)
+                    else:
+                        print(f"JARVIS: {text}")
+
+                await reply(get_runtime(), user_input, show,
+                            jarvis_tts.pipeline if output_voice_enabled else None)
 
         except (KeyboardInterrupt, EOFError):
             logger.info("Shutdown: conversation loop interrupted.")
@@ -114,6 +191,8 @@ def run_jarvis_logic(
             if jarvis_tts:
                 jarvis_tts.stop()
             logger.info("Shutdown: TTS stopped.")
+            if ops is not None:
+                ops.stop()
             await get_runtime().close()
             logger.info("Shutdown: runtime closed.")
 
@@ -155,12 +234,21 @@ def main():
     jarvis_tts = None
     jarvis_stt = None
 
+    runtime = get_runtime()
     if output_voice_enabled:
+        from jarvis_speech.profiles import VoiceProfileManager
+
+        # The speech pipeline shares the runtime's configuration, event bus and
+        # database, so its activity is traced and its profiles persist.
         jarvis_tts = JarvisTTS(
             speaker_sample=resource_path("jarvis_tts/reference.wav"),
             ui_enabled=ui_enabled,
-            shutdown_event=shutdown_event
+            shutdown_event=shutdown_event,
+            config=runtime.config.speech,
+            obs=runtime.obs,
+            profiles=VoiceProfileManager(runtime.db),
         )
+        runtime.services["speech"] = jarvis_tts.pipeline
 
     if input_voice_enabled:
         jarvis_stt = JarvisSTT(shutdown_event=shutdown_event)
@@ -180,6 +268,7 @@ def main():
                 jarvis_ui,
                 jarvis_tts,
                 jarvis_stt,
+                args.dashboard,
             ),
             daemon=True,
             name="jarvis-logic",
@@ -208,6 +297,7 @@ def main():
             jarvis_ui,
             jarvis_tts,
             jarvis_stt,
+            args.dashboard,
         )
         logger.info("Shutdown: complete.")
 

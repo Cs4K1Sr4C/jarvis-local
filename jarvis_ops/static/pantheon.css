@@ -1,0 +1,78 @@
+/* Pantheon Control Center. Every animation below is bound to a state class set from server data. */
+.mesh { width: 100%; height: auto; max-height: 560px; display: block; }
+.mesh .edge { stroke: var(--line); stroke-width: 1.5; fill: none; }
+.mesh .edge.live { stroke: var(--accent); stroke-width: 2; stroke-dasharray: 6 8; animation: dash 0.9s linear infinite; }
+.mesh .edge.council { stroke: #2f5d73; }
+@keyframes dash { to { stroke-dashoffset: -28; } }
+.mesh .agent { cursor: pointer; }
+.mesh .agent circle.body { fill: var(--panel2); stroke: var(--line); stroke-width: 2; transition: stroke .25s, fill .25s; }
+.mesh .agent:hover circle.body, .mesh .agent:focus circle.body { stroke: var(--text); }
+.mesh .agent:focus { outline: none; }
+.mesh .agent.instantiated circle.body { stroke: #3b5a70; }
+.mesh .agent.council circle.body { stroke: var(--accent); }
+.mesh .agent.working circle.body { stroke: var(--accent); fill: #10303d; }
+.mesh .agent.working circle.halo { stroke: var(--accent); fill: none; stroke-width: 2; opacity: .6; transform-origin: center;
+  transform-box: fill-box; animation: halo 1.4s ease-out infinite; }
+@keyframes halo { to { transform: scale(1.45); opacity: 0; } }
+.mesh .agent.degraded circle.body { stroke: var(--warn); }
+.mesh .agent.disabled circle.body { stroke: var(--dim); fill: #0d141c; stroke-dasharray: 4 4; }
+.mesh .agent.disabled text { fill: var(--dim); }
+.mesh .agent.quarantined circle.body { stroke: var(--bad); fill: #2a1216; }
+.mesh .agent circle.halo { fill: none; stroke: none; }
+.mesh text { fill: var(--text); font-size: 12px; text-anchor: middle; pointer-events: none; }
+.mesh text.name { font-weight: 700; letter-spacing: .08em; }
+.mesh text.domain { fill: var(--dim); font-size: 10px; }
+.mesh text.badge { fill: var(--accent); font-size: 11px; font-weight: 700; }
+.mesh .layer-governance text.name { fill: #f2d06b; } .mesh .layer-intelligence text.name { fill: #8fd3ff; }
+.mesh .layer-communication text.name { fill: #7ee0c3; } .mesh .layer-execution text.name { fill: #ffb27a; }
+.mesh .layer-protection text.name { fill: #ff8f9b; }
+.legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--dim); }
+.legend i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; border: 2px solid currentColor; margin-right: 5px; vertical-align: -1px; }
+
+.stages { display: flex; gap: 4px; align-items: center; }
+.stages i { width: 18px; height: 6px; border-radius: 3px; background: var(--line); }
+.stages i.done { background: var(--ok); } .stages i.failed { background: var(--bad); } .stages i.cancelled { background: var(--dim); }
+.stages i.now { background: var(--accent); animation: pulse 1.1s ease-in-out infinite; }
+.stages.wide i { flex: 1; height: 8px; } .stage-names { display: flex; gap: 4px; font-size: 11px; color: var(--dim); }
+.stage-names span { flex: 1; text-align: center; } .stage-names span.now { color: var(--accent); }
+
+.plan .step { display: grid; gap: 3px; min-width: 150px; }
+.plan .step.completed { border-color: #2a7a57; } .plan .step.failed { border-color: var(--bad); }
+.plan .step.running, .plan .step.retrying { border-color: var(--accent); box-shadow: 0 0 0 1px #35c7f055; }
+.plan .step.skipped, .plan .step.cancelled { opacity: .55; border-style: dashed; }
+.plan .step.escalated, .plan .step.blocked { border-color: var(--warn); }
+.timeline { display: grid; gap: 2px; max-height: 320px; overflow: auto; font-size: 12px; }
+.timeline div { display: grid; grid-template-columns: 64px 170px 90px 1fr; gap: 8px; padding: 2px 4px; border-radius: 4px; }
+.timeline div:nth-child(odd) { background: #0f161e; }
+.timeline .k { font-family: var(--mono); color: var(--accent); } .timeline .k.bad { color: var(--bad); } .timeline .k.warn { color: var(--warn); }
+.timeline .a { color: var(--dim); text-transform: uppercase; font-size: 11px; }
+.risk { font-size: 11px; padding: 1px 8px; border-radius: 4px; border: 1px solid currentColor; text-transform: uppercase; letter-spacing: .06em; }
+.risk.low { color: var(--ok); } .risk.medium { color: var(--warn); } .risk.high { color: #ff9a4d; } .risk.critical { color: var(--bad); }
+.pill.waiting, .pill.planning, .pill.executing, .pill.evaluating, .pill.retrying, .pill.ready, .pill.held, .pill.info_requested { color: var(--accent); }
+.pill.executing::before, .pill.planning::before, .pill.evaluating::before, .pill.retrying::before { animation: pulse 1.1s ease-in-out infinite; }
+.pill.waiting, .pill.escalated, .pill.blocked, .pill.paused, .pill.candidate, .pill.retrying, .pill.expired, .pill.modified { color: var(--warn); }
+.pill.acked, .pill.active, .pill.validated, .pill.released, .pill.allow { color: var(--ok); }
+.pill.dead, .pill.rejected, .pill.deny, .pill.quarantined, .pill.destroyed { color: var(--bad); }
+.pill.dormant, .pill.created { color: var(--dim); }
+.guardians { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px; }
+.guardian { border: 1px solid var(--line); border-radius: 8px; padding: 10px; background: var(--panel2); font-size: 12px; }
+.guardian b { display: block; letter-spacing: .1em; margin-bottom: 4px; color: var(--violet); }
+.hash { font-family: var(--mono); font-size: 11px; color: var(--dim); }
+.flowline { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; font-size: 12px; }
+.flowline span { padding: 2px 8px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel2); }
+.flowline b { color: var(--dim); font-weight: 400; }
+.inline { display: flex; gap: 8px; flex-wrap: wrap; align-items: end; }
+.inline input, .inline select { background: #0d141c; border: 1px solid var(--line); border-radius: 6px; padding: 6px 9px; min-width: 0; }
+.inline input.grow { flex: 1; min-width: 220px; }
+
+/* legend swatches and tones (the page's CSP forbids inline styles) */
+.legend .sw.working { color: var(--accent); }
+.legend .sw.council { color: #2f5d73; }
+.legend .sw.degraded { color: var(--warn); }
+.legend .sw.quarantined { color: var(--bad); }
+.legend .sw.dormant { color: var(--dim); }
+.plan .step .err { color: var(--bad); }
+.approval.failed { border-color: var(--bad); }
+.approval.note { border-color: var(--line); background: var(--panel2); }
+.drawer { grid-auto-rows: max-content; }  /* scrollable sections must not collapse when the drawer overflows */
+.mesh text.name { font-size: 11px; } .mesh text.domain { font-size: 9px; }

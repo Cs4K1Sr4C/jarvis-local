@@ -1,7 +1,7 @@
 # -*- mode: python ; coding: utf-8 -*-
 from PyInstaller.utils.hooks import collect_all
 
-datas = [('jarvis_ui\\ui', 'jarvis_ui\\ui'), ('jarvis_tts\\reference.wav', 'jarvis_tts')]
+datas = [('jarvis_ui\\ui', 'jarvis_ui\\ui'), ('jarvis_tts\\reference.wav', 'jarvis_tts'), ('jarvis_ops\\static', 'jarvis_ops\\static')]
 binaries = []
 hiddenimports = []
 

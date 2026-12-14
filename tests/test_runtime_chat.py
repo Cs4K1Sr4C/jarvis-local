@@ -43,6 +43,10 @@ def test_history_uses_valid_roles_and_keeps_the_last_three_exchanges(runtime_fac
 
     run(scenario())
     sent = runtime.llm.calls[-1]["messages"]
+    # Older turns may come back as one recalled-memory block; the verbatim window is unchanged.
+    recalled = [m for m in sent if m["role"] == "system"]
+    assert len(recalled) <= 1 and all(m["content"].startswith("[MEMORY]") for m in recalled)
+    sent = [m for m in sent if m["role"] != "system"]
     assert {m["role"] for m in sent} == {"user", "assistant"}, "roles must be lowercase for the chat API"
     assert [m["content"] for m in sent] == ["question 1", "Answer 1.", "question 2", "Answer 2.",
                                            "question 3", "Answer 3.", "question 4"]
@@ -100,3 +104,27 @@ def test_ui_escaping_contract():
     literal = json.dumps(hostile)
     assert json.loads(literal) == hostile
     assert "\n" not in literal and literal.startswith('"') and literal.endswith('"')
+
+
+def test_runtime_wires_forge_and_mcp_with_least_privilege(runtime_factory, tmp_path):
+    import sys
+
+    from jarvis_agents.runtime import ASSISTANT, OPERATOR
+    from tests.test_mcp import stdio_definition
+
+    runtime = runtime_factory([[("mcp__toolbox__calculate", {"expression": "5 * 5"})], "Twenty-five, sir."])
+    assert not runtime.permissions.is_admin(ASSISTANT) and runtime.permissions.is_admin(OPERATOR)
+    offered = {s.name for s in runtime.engine.visible_tools(ASSISTANT)}
+    assert "calculate" in offered and not any(n.startswith("forge_") for n in offered), \
+        "the assistant cannot forge tools unless tools.allow_agent_forging is set"
+
+    async def scenario():
+        await runtime.start()
+        runtime.mcp.create(stdio_definition(tmp_path), created_by=OPERATOR)
+        await runtime.mcp.enable("toolbox", by=OPERATOR)
+        out = await sentences("five squared?")
+        await runtime.close()
+        return out
+
+    assert run(scenario()) == ["Twenty-five, sir."]
+    assert "mcp__toolbox__calculate" in runtime.llm.calls[0]["tools"], "enabled MCP tools are offered to the assistant"

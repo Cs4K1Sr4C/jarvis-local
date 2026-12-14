@@ -16,6 +16,15 @@ class Redactor:
     def __init__(self, sensitive_keys: Iterable[str] = (), max_chars: int = 2000):
         self._keys = tuple(k.lower() for k in sensitive_keys)
         self._max_chars = max_chars
+        self._literals: frozenset = frozenset()
+
+    def add_secret(self, value: str) -> None:
+        """Mask every later occurrence of ``value`` (a credential handed out by the vault)."""
+        if isinstance(value, str) and len(value) >= 4:
+            self._literals = self._literals | {value}
+
+    def remove_secret(self, value: str) -> None:
+        self._literals = self._literals - {value}
 
     def _sensitive(self, key: str) -> bool:
         lowered = key.lower().replace("-", "_")
@@ -27,7 +36,9 @@ class Redactor:
             return "[…]"
         if isinstance(value, dict):
             return {
-                str(k): REDACTED if self._sensitive(str(k)) and v not in (None, "") else self.redact(v, _depth + 1)
+                # Numbers and booleans are counters and limits ("tokens": 84), never credentials.
+                str(k): REDACTED if self._sensitive(str(k)) and v not in (None, "") and not isinstance(v, (int, float))
+                else self.redact(v, _depth + 1)
                 for k, v in value.items()
             }
         if isinstance(value, (list, tuple, set, frozenset)):
@@ -38,6 +49,9 @@ class Redactor:
             return clipped
         if isinstance(value, str):
             text = value
+            for literal in self._literals:
+                if literal in text:
+                    text = text.replace(literal, REDACTED)
             for pattern in _VALUE_PATTERNS:
                 text = pattern.sub(REDACTED, text)
             if len(text) > self._max_chars:

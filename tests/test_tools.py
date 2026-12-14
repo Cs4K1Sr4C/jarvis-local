@@ -280,13 +280,19 @@ def test_default_deny_and_capability_checks():
 
 def test_delegated_grants_can_only_narrow():
     perms = ToolPermissionManager()
-    perms.grant("root", tools=["read_*", "fetch"], capabilities=["network"], admin=True)
+    perms.grant("root", tools=["read_*", "fetch"], capabilities=["network"])
     with pytest.raises(PermissionDenied):
         perms.derive("root", "child", tools=["*"], capabilities=["network", "browser"])  # root has no browser
     perms.derive("root", "child", tools=["*"], capabilities=["network"])
     assert perms.allowed("child", spec("read_file"))
     assert not perms.allowed("child", spec("delete_file")), "child '*' must not exceed the parent's patterns"
-    assert not perms.is_admin("child"), "admin rights are never delegated"
+
+    perms.grant("operator", tools=["*"], admin=True)
+    perms.derive("operator", "helper", tools=["fetch"], capabilities=["network"])
+    assert perms.allowed("operator", spec("anything", capabilities={"browser"})), "an administrator holds every capability"
+    assert perms.allowed("helper", spec("fetch", capabilities={"network"}))
+    assert not perms.allowed("helper", spec("fetch2", capabilities={"browser"}))
+    assert not perms.is_admin("helper"), "admin rights are never delegated"
 
     perms.derive("child", "grandchild", tools=["read_*"])
     assert not perms.allowed("grandchild", spec("fetch", capabilities={"network"}))

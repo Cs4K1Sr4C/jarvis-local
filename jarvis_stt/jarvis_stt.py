@@ -1,11 +1,21 @@
+"""Speech-to-text front end (microphone capture + NVIDIA Parakeet).
+
+Audio and model libraries (sounddevice, keyboard, torch, NeMo) are imported
+lazily so the module can be imported without them; the hardware-independent
+logic — endpointing and partial-transcript stabilisation — lives in
+:mod:`jarvis_speech.recognition`.
+"""
+
 import logging
-from dataclasses import dataclass
-import keyboard
-import numpy as np
-import sounddevice as sd
-import torch
 import threading
 import time
+from dataclasses import dataclass
+from typing import Callable, Optional
+
+import numpy as np
+
+from jarvis_speech.providers import ParakeetProvider
+from jarvis_speech.recognition import SilenceEndpointer, StreamingTranscriber
 
 logger = logging.getLogger(__name__)
 
@@ -15,11 +25,14 @@ class JarvisSTTConfig:
     # Audio
     sample_rate: int = 16000
     chunk_duration: float = 0.05  # seconds (silence detection chunk size)
-    buffer_duration: float = 3.0  # max seconds to record per utterance (silence mode)
+    # Silence mode: how long to wait for speech to begin before giving up.
+    buffer_duration: float = 3.0
     silence_threshold: float = 0.01  # amplitude threshold for silence
     min_silence_duration: float = (
-        0.6  # seconds of silence to stop recording (silence mode)
+        0.6  # seconds of silence after speech to stop recording (silence mode)
     )
+    # Silence mode: hard cap on one utterance, however long the speaker continues.
+    max_utterance_duration: float = 30.0
 
     # UX
     push_to_talk_key: str = "space"
@@ -40,6 +53,8 @@ class JarvisSTT:
         push_to_talk_key: str = "space",
         model_name: str = "nvidia/parakeet-tdt-0.6b-v2",
         shutdown_event: threading.Event = None,
+        max_utterance_duration: float = 30.0,
+        provider=None,
     ):
         self.config = JarvisSTTConfig(
             sample_rate=sample_rate,
@@ -47,49 +62,22 @@ class JarvisSTT:
             buffer_duration=buffer_duration,
             silence_threshold=silence_threshold,
             min_silence_duration=min_silence_duration,
+            max_utterance_duration=max_utterance_duration,
             push_to_talk_key=push_to_talk_key,
             model_name=model_name,
         )
 
         self._stop_event = shutdown_event if shutdown_event is not None else threading.Event()
 
-        resolved_device = "cuda" if torch.cuda.is_available() else "cpu"
-        self.device = resolved_device
+        self.provider = provider or ParakeetProvider(self.config.model_name, sample_rate=sample_rate)
+        logger.info("Initializing JarvisSTT | model=%s", self.config.model_name)
+        self.provider.load()
+        self.device = getattr(self.provider, "device", None)
+        logger.info("JarvisSTT ready | device=%s", self.device)
 
-        logger.info(
-            "Initializing JarvisSTT | model=%s | device=%s",
-            self.config.model_name,
-            self.device,
-        )
-
-        import nemo.collections.asr as nemo_asr
-
-        # kill nemo logging
-        lg = logging.getLogger("nemo_logger")
-        for h in list(lg.handlers):
-            lg.removeHandler(h)
-        lg.propagate = False
-        lg.disabled = True
-
-        for name in ("lhotse", "nemo.collections.common.data.lhotse"):
-            lg = logging.getLogger(name)
-            for h in list(lg.handlers):
-                lg.removeHandler(h)
-            lg.propagate = False
-            lg.disabled = True
-
-        self.asr_model = nemo_asr.models.ASRModel.from_pretrained(
-            model_name=self.config.model_name
-        )
-        self.asr_model.eval()
-        self.asr_model.to(self.device)
-
-        if self.device == "cuda":
-            torch.backends.cuda.matmul.allow_tf32 = True
-            try:
-                torch.set_float32_matmul_precision("high")
-            except Exception:
-                pass
+    @property
+    def asr_model(self):
+        return getattr(self.provider, "model", None)
 
     def stop(self):
         """Signal all blocking STT calls to abort as soon as possible."""
@@ -98,6 +86,9 @@ class JarvisSTT:
         logger.info("Shutdown: STT stop() complete.")
 
     def record_push_to_talk(self) -> np.ndarray:
+        import keyboard
+        import sounddevice as sd
+
         logger.info("STT can start PUSH-TO-TALK.")
         print(f"Hold '{self.config.push_to_talk_key}' and start talking...")
 
@@ -179,29 +170,40 @@ class JarvisSTT:
         audio_f32 = audio_i16.astype(np.float32) / 32768.0
         return audio_f32
 
-    def record_until_silence(self) -> np.ndarray:
-        buffer = []
-        silence_chunks = 0
+    def record_until_silence(self, audio_tap: Optional[Callable[[Callable[[], np.ndarray]], None]] = None) -> np.ndarray:
+        """Record until the speaker pauses. Returns an empty array if nobody spoke.
 
-        max_chunks = int(self.config.buffer_duration / self.config.chunk_duration)
-        min_silence_chunks = int(
-            self.config.min_silence_duration / self.config.chunk_duration
+        ``audio_tap`` is handed a function returning the audio captured so far,
+        which the streaming transcriber polls for partial results.
+        """
+        import sounddevice as sd
+
+        buffer = []
+        endpointer = SilenceEndpointer(
+            chunk_s=self.config.chunk_duration,
+            silence_threshold=self.config.silence_threshold,
+            min_silence_s=self.config.min_silence_duration,
+            max_initial_silence_s=self.config.buffer_duration,
+            max_utterance_s=self.config.max_utterance_duration,
         )
+        done = threading.Event()
 
         def callback(indata, frames, time_info, status):
-            nonlocal silence_chunks
-
             # Abort stream immediately on shutdown
             if self._stop_event.is_set():
                 raise sd.CallbackStop()
 
             audio = indata[:, 0] if indata.ndim > 1 else indata.flatten()
             buffer.append(audio.copy())
+            if endpointer.feed(float(np.max(np.abs(audio)))):
+                done.set()
 
-            if np.max(np.abs(audio)) < self.config.silence_threshold:
-                silence_chunks += 1
-            else:
-                silence_chunks = 0
+        def captured() -> np.ndarray:
+            chunks = list(buffer)  # snapshot: the audio callback keeps appending
+            return np.concatenate(chunks) if chunks else np.array([], dtype=np.float32)
+
+        if audio_tap is not None:
+            audio_tap(captured)
 
         with sd.InputStream(
             samplerate=self.config.sample_rate,
@@ -210,25 +212,46 @@ class JarvisSTT:
             dtype="float32",
             callback=callback,
         ):
-            while True:
+            while not done.is_set():
                 sd.sleep(int(self.config.chunk_duration * 1000))
                 if self._stop_event.is_set():
                     logger.info("Shutdown: STT silence-mode recording aborted.")
                     break
-                if silence_chunks >= min_silence_chunks or len(buffer) >= max_chunks:
-                    break
 
-        return np.concatenate(buffer) if buffer else np.array([], dtype=np.float32)
+        if endpointer.reason == "no_speech":
+            return np.array([], dtype=np.float32)
+        if endpointer.reason == "max_duration":
+            logger.info("STT reached the maximum utterance duration.")
+        return captured()
 
-    def transcribe_user_audio(self, *, push_to_talk: bool) -> str:
+    def _transcribe(self, audio: np.ndarray) -> str:
+        return self.provider.transcribe(audio)
+
+    def transcribe_user_audio(self, *, push_to_talk: bool, on_partial: Optional[Callable[[str], None]] = None) -> str:
+        """Capture one utterance and return its transcript.
+
+        With ``on_partial`` (silence mode only) the growing recording is
+        transcribed in the background and the callback receives the stabilised
+        prefix as it settles; the returned text is always a final pass over the
+        complete recording.
+        """
         if self._stop_event.is_set():
             return ""
 
         if push_to_talk:
             audio = self.record_push_to_talk()
         else:
+            streamer = None
+            if on_partial is not None:
+                streamer = StreamingTranscriber(
+                    self._transcribe, sample_rate=self.config.sample_rate, on_partial=on_partial
+                )
             logger.info("STT Started capturing audio.")
-            audio = self.record_until_silence()
+            try:
+                audio = self.record_until_silence(audio_tap=streamer.start if streamer else None)
+            finally:
+                if streamer is not None:
+                    streamer.stop()
             logger.info("STT Finished capturing audio.")
 
         if audio.size == 0:
@@ -238,16 +261,7 @@ class JarvisSTT:
             return ""
 
         logger.info("STT Started transcribing.")
-        with torch.no_grad():
-            out = self.asr_model.transcribe(
-                audio=audio,
-                batch_size=1,
-                num_workers=0,
-                verbose=False,
-                timestamps=False,
-            )
-
-        text = out[0].text if hasattr(out[0], "text") else str(out[0])
+        text = self._transcribe(audio)
         logger.info("STT Finished transcribing.")
         return text.strip()
 

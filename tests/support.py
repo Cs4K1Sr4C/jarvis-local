@@ -62,3 +62,31 @@ def build_engine(obs: Optional[Observability] = None, *, mode: str = "auto", con
     engine = ToolExecutionEngine(registry, permissions, approvals, obs,
                                  scheduler=ParallelExecutionScheduler(concurrency), retry_backoff_s=0.01, **kwargs)
     return engine
+
+
+class RoutedLLM(ScriptedLLM):
+    """An ``LLMClient`` whose reply is computed from the conversation.
+
+    ``route(messages, tools)`` returns a string or a list of ``(tool, args)``.
+    Needed where several agents talk to the model concurrently and a fixed
+    script would be consumed in a nondeterministic order.
+    """
+
+    def __init__(self, route: Callable, *, protocol: str = "native", delay: float = 0.0):
+        super().__init__([], protocol=protocol, delay=delay)
+        self.route = route
+
+    async def chat(self, messages, *, model, tools=None, protocol="none", options=None):
+        names = [t["function"]["name"] for t in tools or []]
+        self.turns = [self.route(messages, names)]
+        async for chunk in super().chat(messages, model=model, tools=tools, protocol=protocol, options=options):
+            yield chunk
+
+
+def goal_of(messages) -> str:
+    """The task an agent was given: its first user message."""
+    return next(m["content"] for m in messages if m["role"] == "user")
+
+
+def tool_outputs(messages) -> list:
+    return [m["content"] for m in messages if m["role"] == "tool"]

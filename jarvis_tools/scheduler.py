@@ -83,39 +83,66 @@ def find_refs(value: Any) -> set:
     return refs
 
 
-def _dig(output: Any, path: str, ref: str) -> Any:
+def _dig(output: Any, path: str, ref: str, lenient: bool = False) -> Any:
     current = output
     for part in [p for p in path.split(".") if p]:
         if isinstance(current, dict) and part in current:
             current = current[part]
         elif isinstance(current, (list, tuple)) and part.lstrip("-").isdigit() and -len(current) <= int(part) < len(current):
             current = current[int(part)]
+        elif lenient:
+            return None  # simulated upstream output: the field does not exist yet
         else:
             raise SchemaValidationError(f"reference '{ref}' does not resolve: no '{part}' in the upstream output")
     return current
 
 
-def resolve_refs(value: Any, outputs: dict) -> Any:
-    """Substitute references with the outputs of completed upstream calls."""
+def resolve_refs(value: Any, outputs: dict, *, strict: bool = True, lenient: bool = False) -> Any:
+    """Substitute references with the outputs of completed upstream calls.
+
+    With ``strict=False`` references to ids not in ``outputs`` are left in
+    place, which allows resolving in stages (inputs first, step outputs later).
+    With ``lenient=True`` a path missing from an upstream output resolves to
+    ``None`` instead of failing — used in simulation, where side-effecting
+    steps return a placeholder rather than their real output.
+    """
     if isinstance(value, dict):
         if set(value) == {"$ref"} and isinstance(value["$ref"], str):
             call_id, _, path = value["$ref"].partition(".")
-            return _dig(outputs[call_id], path, value["$ref"])
-        return {k: resolve_refs(v, outputs) for k, v in value.items()}
+            if call_id not in outputs:
+                if strict:
+                    raise SchemaValidationError(f"reference '{value['$ref']}' names no earlier call")
+                return value
+            return _dig(outputs[call_id], path, value["$ref"], lenient)
+        return {k: resolve_refs(v, outputs, strict=strict, lenient=lenient) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
-        return [resolve_refs(v, outputs) for v in value]
+        return [resolve_refs(v, outputs, strict=strict, lenient=lenient) for v in value]
     if isinstance(value, str):
         whole = _TEMPLATE.fullmatch(value.strip())
         if whole and whole.group(1) in outputs:  # a lone template keeps the upstream type
-            return _dig(outputs[whole.group(1)], whole.group(2), value)
+            return _dig(outputs[whole.group(1)], whole.group(2), value, lenient)
 
         def sub(match: re.Match) -> str:
             if match.group(1) not in outputs:
                 return match.group(0)
-            found = _dig(outputs[match.group(1)], match.group(2), match.group(0))
+            found = _dig(outputs[match.group(1)], match.group(2), match.group(0), lenient)
             return found if isinstance(found, str) else str(found)
 
         return _TEMPLATE.sub(sub, value)
+    return value
+
+
+def rename_refs(value: Any, mapping: dict) -> Any:
+    """Rewrite the call ids used in references (to namespace the steps of a nested batch)."""
+    if isinstance(value, dict):
+        if set(value) == {"$ref"} and isinstance(value["$ref"], str):
+            call_id, dot, path = value["$ref"].partition(".")
+            return {"$ref": mapping.get(call_id, call_id) + dot + path}
+        return {k: rename_refs(v, mapping) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [rename_refs(v, mapping) for v in value]
+    if isinstance(value, str):
+        return _TEMPLATE.sub(lambda m: "{{" + mapping.get(m.group(1), m.group(1)) + m.group(2) + "}}", value)
     return value
 
 
@@ -163,7 +190,7 @@ def execution_levels(graph: dict) -> list:
     return levels
 
 
-Limits = Callable[[ToolCall], tuple]  # → (per-tool concurrency | None, resource keys)
+Limits = Callable[[ToolCall], tuple]  # → (per-tool concurrency | None, resource keys[, orchestrates])
 Runner = Callable[[ToolCall], Awaitable[ToolResult]]
 
 
@@ -188,7 +215,8 @@ class ParallelExecutionScheduler:
         return lock
 
     async def _guarded(self, call: ToolCall, runner: Runner, limits: Limits) -> ToolResult:
-        tool_limit, resource_keys = limits(call)
+        tool_limit, resource_keys, *rest = limits(call)
+        uses_global_slot = not (rest and rest[0])
         held: list = []
         try:
             for key in sorted(set(resource_keys)):
@@ -199,8 +227,9 @@ class ParallelExecutionScheduler:
                 limiter = self._tool_limiter(call.name, tool_limit)
                 await limiter.acquire(call.priority)
                 held.append(limiter.release)
-            await self.global_limiter.acquire(call.priority)
-            held.append(self.global_limiter.release)
+            if uses_global_slot:
+                await self.global_limiter.acquire(call.priority)
+                held.append(self.global_limiter.release)
             self._running += 1
             self.peak_parallel = max(self.peak_parallel, self._running)
             try:
@@ -219,6 +248,7 @@ class ParallelExecutionScheduler:
         limits: Limits = lambda call: (None, ()),
         cancel: Optional[asyncio.Event] = None,
         deadline: Optional[float] = None,
+        lenient_refs: bool = False,
     ) -> AsyncIterator[ToolResult]:
         """Execute ``calls`` and yield each :class:`ToolResult` as it completes.
 
@@ -253,7 +283,7 @@ class ParallelExecutionScheduler:
                     skipped.append(synth(call, "skipped", "dependency_failed", f"skipped because {failed} did not succeed"))
                     continue
                 try:
-                    resolved = ToolCall(call.id, call.name, resolve_refs(call.args, outputs), call.depends_on, call.priority, call.group)
+                    resolved = ToolCall(call.id, call.name, resolve_refs(call.args, outputs, lenient=lenient_refs), call.depends_on, call.priority, call.group)
                 except SchemaValidationError as exc:
                     skipped.append(synth(call, "error", exc.code, str(exc)))
                     continue
