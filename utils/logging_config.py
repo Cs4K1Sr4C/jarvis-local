@@ -46,6 +46,13 @@ class AllowOnlyJarvis(logging.Filter):
         "jarvis_tts",
         "jarvis_llm",
         "jarvis_ui",
+        "jarvis_core",
+        "jarvis_tools",
+        "jarvis_agents",
+        "jarvis_mcp",
+        "jarvis_memory",
+        "jarvis_speech",
+        "jarvis_ops",
     )
 
     def filter(self, record: logging.LogRecord) -> bool:

@@ -176,3 +176,8 @@ cython_debug/
 
 # PyPI configuration file
 .pypirc
+# JARVIS runtime data (SQLite database, logs)
+.jarvis/
+*.db
+*.db-wal
+*.db-shm

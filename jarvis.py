@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import threading
+from jarvis_agents.runtime import get_runtime
 from jarvis_llm.jarvis_llm import chat_with_jarvis
 
 from utils.args import (
@@ -14,6 +15,8 @@ from utils.logging_config import setup_logging
 import sys
 from pathlib import Path
 
+from jarvis_core.errors import JarvisError
+
 logger = logging.getLogger(__name__)
 
 shutdown_event = threading.Event()
@@ -22,6 +25,36 @@ shutdown_event = threading.Event()
 def resource_path(rel_path: str) -> str:
     base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
     return str(base / rel_path)
+
+
+async def run_blocking(fn, *args, **kwargs):
+    """Await a blocking call (stdin, microphone, synthesis) without stalling the event loop.
+
+    The loop has to stay responsive while the assistant waits for the user:
+    tool calls, background agents and the control API all run on it. A daemon
+    thread is used rather than the default executor because ``asyncio.run``
+    joins executor threads on exit, and a thread parked in ``input()`` would
+    keep the process alive after shutdown.
+    """
+    loop = asyncio.get_running_loop()
+    future = loop.create_future()
+
+    def deliver(setter, value):
+        try:
+            loop.call_soon_threadsafe(lambda: future.done() or setter(value))
+        except RuntimeError:
+            pass  # the loop is already closed: nobody is waiting any more
+
+    def work():
+        try:
+            result = fn(*args, **kwargs)
+        except Exception as exc:
+            deliver(future.set_exception, exc)
+        else:
+            deliver(future.set_result, result)
+
+    threading.Thread(target=work, daemon=True, name=f"blocking-{getattr(fn, '__name__', 'call')}").start()
+    return await future
 
 
 def run_jarvis_logic(
@@ -34,14 +67,16 @@ def run_jarvis_logic(
     jarvis_stt,
 ):
     async def handle_conversation():
+        await get_runtime().start()
         print("JARVIS: Initialized.")
         try:
             while not shutdown_event.is_set():
                 if not input_voice_enabled:
-                    user_input = input("You: ")
+                    user_input = await run_blocking(input, "You: ")
                 else:
-                    user_input = jarvis_stt.transcribe_user_audio(
-                        push_to_talk=push_to_talk_enabled
+                    user_input = await run_blocking(
+                        jarvis_stt.transcribe_user_audio,
+                        push_to_talk=push_to_talk_enabled,
                     )
 
                 if shutdown_event.is_set():
@@ -66,7 +101,7 @@ def run_jarvis_logic(
                         print(f"JARVIS: {sentence}")
 
                     if output_voice_enabled:
-                        jarvis_tts.speak(sentence)
+                        await run_blocking(jarvis_tts.speak, sentence)
 
         except (KeyboardInterrupt, EOFError):
             logger.info("Shutdown: conversation loop interrupted.")
@@ -79,6 +114,8 @@ def run_jarvis_logic(
             if jarvis_tts:
                 jarvis_tts.stop()
             logger.info("Shutdown: TTS stopped.")
+            await get_runtime().close()
+            logger.info("Shutdown: runtime closed.")
 
     try:
         asyncio.run(handle_conversation())
@@ -90,6 +127,12 @@ def run_jarvis_logic(
 def main():
     args = parse_arguments()
     setup_logging(args.log.name)
+
+    try:
+        get_runtime()  # validate configuration before loading any model
+    except JarvisError as exc:
+        print(f"JARVIS: cannot start: {exc}")
+        sys.exit(2)
 
     from jarvis_tts.jarvis_tts import JarvisTTS
     from jarvis_stt.jarvis_stt import JarvisSTT

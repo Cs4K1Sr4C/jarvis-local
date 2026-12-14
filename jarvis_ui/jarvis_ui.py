@@ -1,3 +1,4 @@
+import json
 import threading
 import webview
 import logging
@@ -27,10 +28,12 @@ class JarvisUI:
     def print_message(self, isUser, message):
         if self.window is None:
             return
-        escaped_message = message.replace("'", "\\'").replace('"', '\\"')
+        # json.dumps yields a valid JS string literal for any text. The old
+        # manual quote escaping broke on backslashes and newlines, which let
+        # model output terminate the string and run as script in the window.
         js_boolean = 'true' if isUser else 'false'
         self.window.evaluate_js(
-            f"displayLine({js_boolean}, '{escaped_message}')")
+            f"displayLine({js_boolean}, {json.dumps(message)})")
 
     def showLoader(self, show):
         if self.window is None:
