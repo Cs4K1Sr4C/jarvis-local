@@ -49,11 +49,12 @@ class Slot:
     uses: int = 0
     waiters: list = field(default_factory=list)  # heap of (priority, seq, future)
     state: str = "loading"
+    external: bool = False  # held by a runtime we cannot unload from: evicting it would free nothing
 
     def to_dict(self) -> dict:
         return {"model": self.model_id, "devices": {str(k): round(v) for k, v in self.devices.items()}, "planMB": round(self.plan_mb),
                 "measuredMB": self.measured_mb, "loadedAt": self.loaded_at, "lastUsed": self.last_used, "active": self.active,
-                "limit": self.limit, "queued": len(self.waiters), "pinned": self.pinned, "uses": self.uses, "state": self.state}
+                "limit": self.limit, "queued": len(self.waiters), "pinned": self.pinned, "uses": self.uses, "state": self.state, "external": self.external}
 
 
 class GPUResourceManager:
@@ -104,7 +105,7 @@ class GPUResourceManager:
 
     def _evictable(self, device: Optional[int] = None) -> List[Slot]:
         now = time.time()
-        slots = [s for s in self._slots.values() if s.state == "loaded" and s.active == 0 and not s.waiters and not s.pinned
+        slots = [s for s in self._slots.values() if s.state == "loaded" and s.active == 0 and not s.waiters and not s.pinned and not s.external
                  and now - s.loaded_at >= self.config.min_residency_s and (device is None or device in s.devices or not s.devices)]
         return sorted(slots, key=lambda s: s.last_used)
 
@@ -119,7 +120,7 @@ class GPUResourceManager:
             self.stats["evictions"] += 1
             await self._resample()
             plan = self.plan(manifest)
-        while len([s for s in self._slots.values() if s.model_id != manifest.id]) >= self.config.max_loaded_models:
+        while len([s for s in self._slots.values() if s.model_id != manifest.id and not s.external]) >= self.config.max_loaded_models:
             victims = self._evictable()
             if not victims:
                 raise InsufficientResources(f"{self.config.max_loaded_models} models are loaded and none of them is idle")
@@ -149,14 +150,19 @@ class GPUResourceManager:
                     self.registry.transition(manifest.id, "available", reason="retrying after out-of-memory")
 
     async def _load(self, manifest: ModelManifest, provider) -> Slot:
+        held = bool(getattr(provider, "holds_models", False))  # the runtime process owns the memory, loaded or not
+        resident = held
+        if not held and hasattr(provider, "is_resident"):
+            resident = await provider.is_resident(manifest)  # e.g. still in memory from an earlier session
         async with self._placing:  # one placement decision at a time, so two loads cannot both claim the same free memory
             await self._resample()
-            plan = await self._make_room(manifest, self.plan(manifest))
+            plan = ({"fits": True, "devices": {}, "needMB": 0} if resident
+                    else await self._make_room(manifest, self.plan(manifest)))
             if not plan["fits"]:
                 self.stats["rejected"] += 1
                 raise InsufficientResources(f"{manifest.id} needs about {plan['needMB']} MB: {plan['reason']}")
             slot = Slot(manifest.id, provider, dict(plan["devices"]), plan["needMB"], limit=self._limit(manifest),
-                        pinned=manifest.configuration.get("residency") == "pinned")
+                        pinned=manifest.configuration.get("residency") == "pinned", external=held)
             self._slots[manifest.id] = slot
             before = {g.index: g.memory_used_mb for g in (self.monitor.latest.gpus if self.monitor.latest else [])}
         self.registry.transition(manifest.id, "loading")

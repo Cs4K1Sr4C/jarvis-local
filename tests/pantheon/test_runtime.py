@@ -46,7 +46,7 @@ def test_routing_modes(tmp_path):
         assert p.store.get(final["mission_id"])["participants"] == ["zeus"]  # nobody else has a claim on it
         await rt.close()
         rt, p = make(tmp_path / "c", pantheon={"enabled": False})
-        assert p is None and rt.engine.guards == [] and not rt.registry.has("convene_pantheon")
+        assert p is None and not any(type(g).__name__ == "AresGuard" for g in rt.engine.guards) and not rt.registry.has("convene_pantheon")
         final, _ = await turn(rt, "Research the market trends and discover what our competitors do")
         assert final["text"].startswith("assistant handled")
         await rt.close()

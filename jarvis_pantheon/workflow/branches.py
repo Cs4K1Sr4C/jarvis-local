@@ -63,12 +63,15 @@ class CapacityScheduler:
         self.running = 0
         self.peak = 0
         self.waited_ms = 0.0
+        self.throttle = None  # optional () -> int: fewer branches while the GPU is under pressure
 
     @asynccontextmanager
     async def slot(self, agent_id: str):
         started = time.monotonic()
         per_agent = self._agents.setdefault(agent_id, asyncio.Semaphore(self.registry.get(agent_id).max_concurrency))
         async with self._global, per_agent:
+            while self.throttle is not None and self.running >= max(1, self.throttle()):
+                await asyncio.sleep(0.05)  # hold new work back; what is running is left to finish
             self.waited_ms += (time.monotonic() - started) * 1000.0
             self.running += 1
             self.peak = max(self.peak, self.running)
@@ -78,7 +81,7 @@ class CapacityScheduler:
                 self.running -= 1
 
     def snapshot(self) -> dict:
-        return {"max_branches": self.max_branches, "running": self.running, "peak": self.peak,
+        return {"max_branches": self.max_branches, "effective": self.throttle() if self.throttle else self.max_branches, "running": self.running, "peak": self.peak,
                 "waited_ms": round(self.waited_ms, 1),
                 "agents": {m.id: {"limit": m.max_concurrency, "active": self.registry.health(m.id).active}
                            for m in self.registry.manifests()}}

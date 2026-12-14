@@ -87,6 +87,18 @@ class JarvisRuntime:
             tool_protocol=llm_cfg.tool_protocol,
         )
         self.model = llm_cfg.model
+        # Local AI: every model call goes through one gateway that routes, schedules and audits it.
+        self.ai = None
+        if self.config.ai.enabled:
+            from jarvis_agents.llm import get_ollama_base_url
+            from jarvis_ai.kernel import LocalAI, OfflineGuard
+
+            self.ai = LocalAI(self.config, self.db, self.obs, client=self.llm, default_model=self.model,
+                              is_admin=self.permissions.is_admin, injected=llm is not None,
+                              ollama_endpoint=None if llm is not None else get_ollama_base_url())
+            self.llm = self.ai.gateway
+            self.engine.guards.append(OfflineGuard(self.ai.policy))
+            self.services["ai"] = self.ai
         self.loop_runner = AgentLoop(self.llm, self.engine, self.obs)
         self.policy = LoopPolicy.from_config(self.config.loop, tools)
         self.memory = None
@@ -126,6 +138,8 @@ class JarvisRuntime:
             assistant_caps.append("pantheon.convene")
             self.permissions.grant(ASSISTANT, tools=["*"], capabilities=assistant_caps)
             self.services["pantheon"] = self.pantheon
+            if self.ai is not None:
+                self.ai.attach_pantheon(self.pantheon)
 
         self.event_loop: Optional[asyncio.AbstractEventLoop] = None
         self._turn_control: Optional[ExecutionControl] = None
@@ -198,6 +212,8 @@ class JarvisRuntime:
         self.event_loop = asyncio.get_running_loop()
         for name, outcome in (await self.mcp.start()).items():
             logger.info("MCP server %s: %s", name, outcome)
+        if self.ai is not None:
+            await self.ai.start()
         if self.pantheon is not None:
             await self.pantheon.start()
 
@@ -208,6 +224,8 @@ class JarvisRuntime:
         self.stop_current_turn("shutting down")
         if self.pantheon is not None:
             await self.pantheon.close()
+        if self.ai is not None:
+            await self.ai.close()
         for task in self.tasks.active():
             task.control.stop("shutting down")
         for run in self.workflows.active():

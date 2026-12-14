@@ -70,7 +70,7 @@ class PantheonRegistry:
         template = AgentTemplate(
             name=manifest.id, role=manifest.name, description=manifest.description,
             system_prompt=manifest.system_prompt(), strategy=profile.get("strategy", "react"),
-            model=profile.get("model"), tools=manifest.tools, capabilities=manifest.permissions,
+            model=profile.get("model") or (f"@agent/{manifest.id}" if getattr(self._rt, "ai", None) is not None else None), tools=manifest.tools, capabilities=manifest.permissions,
             can_delegate=False, verify=bool(profile.get("verify", False)), memory="shared",
             deadline_s=manifest.timeout_s, builtin=True,
         )
