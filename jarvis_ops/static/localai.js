@@ -1,5 +1,5 @@
 "use strict";
-/* Local AI studio: hardware, model library, model configuration, runtimes, speech, benchmarks.
+/* Local AI studio: hardware, model library, model configuration, runtimes, speech, benchmarks, knowledge and 3D.
  *
  * Same contract as the rest of the dashboard: every number is what the server
  * returned for this render, "estimated" and "measured" are never mixed, and
@@ -7,7 +7,7 @@
  */
 
 const AI_TABS = [["hardware", "Hardware"], ["models", "Model library"], ["config", "Model configuration"], ["runtimes", "Runtimes"],
-  ["speech", "Speech studio"], ["bench", "Benchmark studio"]];
+  ["speech", "Speech studio"], ["bench", "Benchmark studio"], ["knowledge", "Knowledge & 3D"]];
 const aiUi = { tab: "hardware", filter: "", category: "", preview: null, ref: "@default", ask: "", sentence: "Guten Morgen. Jó reggelt. Good morning.", spoken: null, heard: null };
 const mb = (v) => (v === null || v === undefined ? "–" : v >= 1024 ? `${(v / 1024).toFixed(1)} GB` : `${Math.round(v)} MB`);
 const num = (v, d = 1) => (v === null || v === undefined ? "–" : Number(v).toFixed(d));
@@ -25,7 +25,7 @@ LOADERS.ai = async () => {
   const pages = {
     hardware: () => api("GET", "/api/ai/hardware"), models: () => api("GET", "/api/ai/models"), config: () => api("GET", "/api/ai/assignments"),
     runtimes: async () => ({ ...(await api("GET", "/api/ai/runtimes")), live: await api("GET", "/api/ai/inference") }),
-    speech: () => api("GET", "/api/ai/speech"), bench: () => api("GET", "/api/ai/benchmarks"),
+    speech: () => api("GET", "/api/ai/speech"), bench: () => api("GET", "/api/ai/benchmarks"), knowledge: () => api("GET", "/api/ai/graph"),
   };
   return { overview, page: await quiet(pages[aiUi.tab]()) };
 };
@@ -378,6 +378,74 @@ AI_PAGE.bench = (d, o) => {
       [r.tokens_per_s && `${num(r.tokens_per_s)} tok/s`, r.rtf && `RTF ${num(r.rtf, 3)}`, r.texts_per_s && `${num(r.texts_per_s)} texts/s`, r.seconds_per_image && `${num(r.seconds_per_image, 2)} s/image`].filter(Boolean).join(" · ") },
       { title: "Token count", cell: (r) => r.token_count || "" }, { title: "Hardware", cell: (r) => ((r.environment.gpus[0] || {}).name || r.environment.cpu || "–") }, { title: "Revision", cell: (r) => r.revision }], d.history,
       (r) => openDrawer(`Benchmark ${r.id}`, h("pre", {}, pretty(r))))),
+  ];
+};
+
+// ------------------------------------------------------------ knowledge & 3D
+AI_PAGE.knowledge = (d) => {
+  const kb = aiUi.kb || (aiUi.kb = { q: "", hops: 1, answer: false, found: null, mesh: null, scene: null });
+  // Results live in aiUi so a refresh of the page data does not throw them away.
+  const run = async (slot, request) => { kb[slot] = { busy: true }; render(); const r = await quiet(request()); kb[slot] = r.unavailable ? { error: r.unavailable } : r; render(); };
+  const shown = (r, busy, body) => (!r ? null : r.busy ? h("div", { class: "dim small" }, busy) : r.error ? h("div", { class: "bad small" }, r.error) : body(r));
+  const fact = (f) => h("div", { class: "fact" }, h("strong", {}, f.subject), h("span", { class: "dim" }, ` ${f.predicate} `), h("strong", {}, f.object),
+    h("span", { class: "dim small" }, `  ${[f.sources ? f.sources.join(", ") : f.source, f.hop ? `hop ${f.hop}` : null, f.origin].filter(Boolean).join(" · ")}`));
+  const entity = (name) => api("GET", `/api/ai/graph?entity=${encodeURIComponent(name)}`).then((e) => openDrawer(e.entity ? e.entity.name : name,
+    e.entity ? h("div", { class: "stack" }, kv([["Passages that mention it", e.entity.mentions], ["Kind", e.entity.kind || "not classified"], ["Stated in", e.sources.join(", ") || "–"]]),
+      e.relations.length ? e.relations.map(fact) : h("div", { class: "empty" }, "No relation mentions it."),
+      h("div", { class: "dim small" }, "Relations are extracted automatically from documents. They are data, and can be imprecise."))
+      : h("div", { class: "empty" }, "Not in the graph.")), (e) => toast(e.message, true));
+  const ask = h("form", { class: "inline", onsubmit: (e) => { e.preventDefault(); const f = e.target;
+    Object.assign(kb, { q: f.q.value, hops: Number(f.hops.value), answer: f.answer.checked });
+    run("found", () => api("POST", "/api/ai/retrieve", { query: kb.q, hops: kb.hops, top_k: 4, answer: kb.answer })); } },
+    h("input", { name: "q", class: "grow", placeholder: "A question for the local documents", required: true, "aria-label": "Question", value: kb.q }),
+    h("label", { class: "row small" }, "Graph hops", h("select", { name: "hops", "aria-label": "Graph hops" }, [1, 2, 3].map((n) => h("option", { selected: n === kb.hops }, String(n))))),
+    h("label", { class: "check" }, h("input", { type: "checkbox", name: "answer", checked: kb.answer }), "Answer with a model"), h("button", { class: "btn primary" }, "Search"));
+  const found = shown(kb.found, "Searching…", (r) => h("div", { class: "stack" },
+    r.text ? h("div", { class: "answer" }, r.text, h("div", { class: "dim small" }, `answered by ${r.model}${r.grounded ? "" : " — it cited no passage, so treat it as unverified"}`)) : null,
+    r.reason ? h("div", { class: "dim" }, r.reason) : null,
+    table([{ title: "#", cell: (x) => x.n }, { title: "Source", cell: (x) => h("span", { class: "mono" }, x.source) }, { title: "Found by", cell: (x) => (x.via === "graph" ? chip("graph") : "search") },
+      { title: "Score", cell: (x) => (x.score === null ? "–" : num(x.score, 3)) }, { title: "Passage", cell: (x) => short(x.text, 220) }], r.passages || []),
+    r.graph && r.graph.facts.length ? h("div", { class: "stack" }, h("div", { class: "dim small" }, `Reached through the graph from ${r.graph.entities.map((x) => x.name).join(", ")}:`), r.graph.facts.map(fact)) : null,
+    h("div", { class: "dim small" }, `embedder ${r.embedder}${r.reranker ? ` · reranked by ${r.reranker}` : ""}${r.cached ? " · from cache" : ""}`)));
+  const add = h("form", { class: "stack", onsubmit: (e) => { e.preventDefault(); const f = e.target;
+    act("Document added", () => api("POST", "/api/ai/documents", { source: f.source.value.trim(), text: f.text.value, graph: f.graph.value === "none" ? false : f.graph.value })); } },
+    h("div", { class: "row" }, h("input", { name: "source", class: "grow", placeholder: "Source (file name, title or URL) — shown when cited", required: true, "aria-label": "Source" }),
+      h("label", { class: "row small" }, "Graph extraction", h("select", { name: "graph", "aria-label": "Graph extraction" },
+        [["pattern", "by pattern (fast)"], ["model", "by a local model"], ["none", "none"]].map(([v, t]) => h("option", { value: v }, t))))),
+    h("textarea", { name: "text", rows: "5", placeholder: "Paste the document text", required: true, "aria-label": "Document text" }),
+    h("div", { class: "row" }, h("button", { class: "btn" }, "Add document"),
+      h("button", { type: "button", class: "btn", title: "Use after changing the embedding model: switches to it now and drops graph facts whose document is gone",
+        onclick: () => act("Index rebuilt", () => api("POST", "/api/ai/reindex", {})) }, "Rebuild index")));
+  const measure = async (e) => { const file = e.target.files[0]; if (!file) return; const body = { file: await b64(file), format: file.name.split(".").pop() };
+    run("mesh", async () => ({ ...(await api("POST", "/api/ai/spatial/mesh", body)), file: file.name })); };
+  const mesh = shown(kb.mesh, "Measuring…", (m) => h("div", { class: "stack" }, kv([["File", m.file],
+    ["Triangles", `${m.triangles} (${m.vertices} vertices${m.degenerate_triangles ? `, ${m.degenerate_triangles} degenerate` : ""})`],
+    ["Size", m.bounds.size.map((v) => num(v, 3)).join(" × ")], ["Surface area", num(m.surface_area, 3)],
+    ["Closed surface", m.watertight ? "yes" : `no — ${m.open_edges} open edges, ${m.non_manifold_edges} shared by more than two faces`],
+    ["Volume", m.volume === null ? "not given: the surface is not closed" : `${num(m.volume, 3)}${m.inward_facing ? " (faces point inward)" : ""}`],
+    ["Centre of mass", m.centre_of_mass ? m.centre_of_mass.map((v) => num(v, 3)).join(", ") : "–"]]),
+    h("div", { class: "dim small" }, "Computed from the geometry, in the file's own units.")));
+  const layout = async (e) => { const file = e.target.files[0]; if (!file) return;
+    let parsed; try { parsed = JSON.parse(await file.text()); } catch (err) { kb.scene = { error: "That file is not JSON." }; return render(); }
+    run("scene", () => api("POST", "/api/ai/spatial/scene", { scene: parsed })); };
+  const scene = shown(kb.scene, "Analysing…", (r) => h("div", { class: "stack" },
+    table([{ title: "Object", cell: (x) => h("strong", {}, x.name) }, { title: "Geometry", cell: (x) => x.geometry }, { title: "Centre", cell: (x) => x.centre.map((v) => num(v, 2)).join(", ") },
+      { title: "Size", cell: (x) => x.size.map((v) => num(v, 2)).join(" × ") }, { title: "On the floor", cell: (x) => (x.on_floor ? "yes" : "") }], r.objects),
+    r.relations.length ? h("div", {}, r.relations.slice(0, 60).map((x) => h("div", { class: "fact" },
+      h("strong", {}, x.subject), h("span", { class: x.relation === "intersects" ? "bad" : "dim" }, ` ${x.relation} `), h("strong", {}, x.object),
+      x.gap !== undefined ? h("span", { class: "dim small" }, `  gap ${num(x.gap, 3)}`) : x.depth !== undefined ? h("span", { class: "dim small" }, `  overlap ${num(x.depth, 3)}`) : null))) : null,
+    h("div", { class: "dim small" }, "Boxes are axis-aligned in world space, so “intersects” means the objects may collide, not that they do.")));
+  return [
+    h("div", { class: "grid cols-2" },
+      panel("Knowledge graph", h("div", { class: "stack" }, kv([["Entities", d.entities], ["Relations", d.relations], ["Queries", `${d.retrieval.queries} (${d.retrieval.cache_hits} from cache)`],
+        ["Passages added through the graph", d.retrieval.graph_passages]]),
+        d.top.length ? table([{ title: "Most mentioned", cell: (e) => h("strong", {}, e.name) }, { title: "Passages", cell: (e) => e.mentions }], d.top, (e) => entity(e.name))
+          : h("div", { class: "empty" }, "The graph is empty. Add a document: names and the relations stated between them are extracted as it is stored."))),
+      panel("Add a document", add)),
+    panel("Ask the documents", h("div", { class: "stack" }, ask, found)),
+    h("div", { class: "grid cols-2" },
+      panel("Measure a mesh", h("div", { class: "stack" }, h("label", { class: "field" }, h("span", {}, "An OBJ, STL, glTF or GLB file"), h("input", { type: "file", accept: ".obj,.stl,.gltf,.glb", onchange: measure })), mesh)),
+      panel("Analyse a Three.js scene", h("div", { class: "stack" }, h("label", { class: "field" }, h("span", {}, "The JSON written by Object3D.toJSON()"), h("input", { type: "file", accept: ".json,application/json", onchange: layout })), scene))),
   ];
 };
 

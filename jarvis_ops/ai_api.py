@@ -76,6 +76,11 @@ class LocalAIAPI:
         r("POST", "/api/ai/image", self.image)
         r("POST", "/api/ai/documents", self.ingest)
         r("POST", "/api/ai/retrieve", self.retrieve)
+        r("POST", "/api/ai/reindex", self.reindex)
+        r("GET", "/api/ai/graph", self.graph)
+        r("POST", "/api/ai/audio", self.audio)
+        r("POST", "/api/ai/video", self.video)
+        r("POST", "/api/ai/spatial/{kind}", self.spatial)
 
     @property
     def ai(self):
@@ -222,7 +227,7 @@ class LocalAIAPI:
         ai = self.ai
         return {"runtimes": await ai.health(), "managed": ai.runtimes.list(), "templates": {k: " ".join(v) for k, v in TEMPLATES.items()},
                 "allow_launch": ai.cfg.allow_launch, "launchers": list(ai.cfg.launchers), "mode": ai.policy.mode(),
-                "backends": ["vllm", "llama-cpp", "tensorrt-llm", "triton", "ollama", "openai-compat", "faster-whisper", "piper"]}
+                "backends": ["vllm", "llama-cpp", "tensorrt-llm", "triton", "triton-kserve", "ollama", "openai-compat", "faster-whisper", "piper"]}
 
     async def add_runtime(self, q, b):
         name, endpoint = _need(b, "name", "endpoint")
@@ -354,10 +359,57 @@ class LocalAIAPI:
     async def ingest(self, q, b):
         text, source = _need(b, "text", "source")
         self._audit("ai.document.ingest", source=source, chars=len(text))
-        return await self._rag().ingest(text, source=source, by=OPERATOR, title=b.get("title"), metadata=b.get("metadata"))
+        return await self._rag().ingest(text, source=source, by=OPERATOR, title=b.get("title"), metadata=b.get("metadata"),
+                                        graph=b.get("graph", "pattern"))
 
     async def retrieve(self, q, b):
         (query,) = _need(b, "query")
         if b.get("answer"):
-            return await self._rag().answer(query, by=OPERATOR, top_k=int(b.get("top_k") or 5))
-        return await self._rag().retrieve(query, by=OPERATOR, top_k=int(b.get("top_k") or 5), where=b.get("where"))
+            return await self._rag().answer(query, by=OPERATOR, top_k=int(b.get("top_k") or 5), graph=b.get("graph", True) is not False,
+                                            hops=int(b.get("hops") or 1))
+        return await self._rag().retrieve(query, by=OPERATOR, top_k=int(b.get("top_k") or 5), where=b.get("where"),
+                                          graph=b.get("graph", True) is not False, hops=int(b.get("hops") or 1))
+
+    async def reindex(self, q, b):
+        self._audit("ai.reindex")
+        return await self._rag().reindex(by=OPERATOR)
+
+    async def graph(self, q, b):
+        """The knowledge graph: totals, one entity's relations (``?entity=``), or the facts a question reaches (``?q=``)."""
+        graph = self._rag().graph
+        if q.get("entity"):
+            return graph.neighbours(q["entity"], principal=OPERATOR)
+        if q.get("q"):
+            return graph.query(q["q"], principal=OPERATOR, hops=int(q.get("hops") or 1))
+        return dict(graph.stats(principal=OPERATOR), retrieval=self._rag().stats)
+
+    async def audio(self, q, b):
+        return await self.ai.multimodal.analyze_audio(_blob(b.get("audio"), "audio"), task=b.get("task") or "describe", prompt=b.get("prompt"),
+                                                      labels=b.get("labels"), model=b.get("model"))
+
+    async def video(self, q, b):
+        """Analyse a video file that is already on this machine, inside the Jarvis home directory or a model directory."""
+        import os
+
+        (path,) = _need(b, "path")
+        real = os.path.realpath(os.path.expanduser(path))
+        roots = [os.path.realpath(self.ai.home)] + [os.path.realpath(d) for d in self.ai.model_dirs]
+        if not any(real == root or real.startswith(root + os.sep) for root in roots):
+            raise SchemaValidationError("the video must be inside the Jarvis home directory")
+        self._audit("ai.video", path=real)
+        return await self.ai.multimodal.analyze_video_timeline(
+            real, max_scenes=int(b.get("max_scenes") or 12), scene_threshold=float(b.get("scene_threshold") or 0.3),
+            transcribe=b.get("transcribe", True) is not False, language=b.get("language"), model=b.get("model"),
+            summarize=b.get("summarize", True) is not False)
+
+    async def spatial(self, q, b, kind):
+        spatial = self.ai.spatial
+        if kind == "mesh":
+            return spatial.mesh(_blob(b.get("file"), "file"), _need(b, "format")[0])
+        if kind == "scene":
+            return await spatial.scene(_need(b, "scene")[0], question=b.get("question"), up=b.get("up") or "y", model=b.get("model"),
+                                       context={"principal": OPERATOR})
+        if kind == "configuration":
+            schema, values = _need(b, "schema", "values")
+            return await spatial.configure(schema, values, request=b.get("request"), model=b.get("model"), context={"principal": OPERATOR})
+        raise NotFound(f"unknown spatial operation '{kind}'")

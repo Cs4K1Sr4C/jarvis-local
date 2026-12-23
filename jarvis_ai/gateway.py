@@ -29,7 +29,7 @@ from jarvis_core.ids import new_id
 
 _MAX_CANDIDATES = 3
 _OPERATIONS = {"embedding": "embed", "reranker": "rerank", "asr": "transcribe", "tts": "synthesize", "vision": "describe",
-               "multimodal": "describe", "image-generation": "generate_image"}
+               "multimodal": "describe", "image-generation": "generate_image", "audio": "describe_audio"}
 
 
 class InferenceGateway:
@@ -348,7 +348,7 @@ class InferenceGateway:
     # -- other modalities -------------------------------------------------
     async def invoke(self, operation: str, *args, model: Optional[str] = None, category: Optional[str] = None,
                      workload: Optional[str] = None, context: Optional[dict] = None, language: Optional[str] = None, **kwargs):
-        """Run a non-text operation (embed, rerank, transcribe, synthesize, describe, generate_image) on a local model.
+        """Run a non-text operation (embed, rerank, transcribe, synthesize, describe, describe_audio, generate_image) on a local model.
 
         Returns ``(result, model_id)``.
         """
@@ -409,6 +409,10 @@ class InferenceGateway:
 
     async def describe(self, images: List[bytes], prompt: str, *, model: Optional[str] = None, parameters: Optional[dict] = None) -> dict:
         text, used = await self.invoke("describe", list(images), prompt, model=model, category="multimodal", parameters=parameters)
+        return {"text": text, "model": used}
+
+    async def describe_audio(self, audio: bytes, prompt: str, *, model: Optional[str] = None, parameters: Optional[dict] = None) -> dict:
+        text, used = await self.invoke("describe_audio", audio, prompt, model=model, category="audio", parameters=parameters)
         return {"text": text, "model": used}
 
     async def generate_image(self, prompt: str, *, model: Optional[str] = None, parameters: Optional[dict] = None,

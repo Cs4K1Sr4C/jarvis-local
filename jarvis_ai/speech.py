@@ -313,16 +313,27 @@ class FasterWhisperProvider:
         path = manifest.files.get("path")
         if not path:
             raise RuntimeFailure(f"{manifest.id} has no local files", retryable=False)
-        device = manifest.runtime.get("device") or self._device
+        chosen = manifest.runtime.get("device")
+        device = chosen or self._device
         compute = manifest.runtime.get("quantization") or (self._compute if device == "cuda" else "int8")
+        loop, note = asyncio.get_running_loop(), ""
         try:
-            self._models[manifest.id] = await asyncio.get_running_loop().run_in_executor(None, self._make, path, device, compute)
+            self._models[manifest.id] = await loop.run_in_executor(None, self._make, path, device, compute)
         except RuntimeFailure:
             raise
         except Exception as exc:
             text = f"{type(exc).__name__}: {exc}"
-            raise RuntimeFailure(f"faster-whisper could not load {manifest.id}: {text}", oom="out of memory" in text.lower()) from exc
-        return ModelRuntime(manifest.id, manifest.name, detail=f"{device}/{compute}")
+            oom = "out of memory" in text.lower()
+            # No usable CUDA (no GPU, or a driver older than the runtime): run on the CPU rather than not at all. Not when the
+            # operator chose the device, and not on out-of-memory, which is the resource manager's business.
+            if chosen or oom or device == "cpu" or not any(mark in text.lower() for mark in ("cuda", "cudnn", "cublas", "libcu")):
+                raise RuntimeFailure(f"faster-whisper could not load {manifest.id}: {text}", oom=oom) from exc
+            try:
+                device, compute, note = "cpu", "int8", f" (CUDA is not usable: {str(exc)[:120]})"
+                self._models[manifest.id] = await loop.run_in_executor(None, self._make, path, device, compute)
+            except Exception as again:
+                raise RuntimeFailure(f"faster-whisper could not load {manifest.id}: {type(again).__name__}: {again}") from again
+        return ModelRuntime(manifest.id, manifest.name, detail=f"{device}/{compute}{note}")
 
     async def unload_model(self, manifest: ModelManifest) -> None:
         self._models.pop(manifest.id, None)
@@ -405,7 +416,8 @@ class PiperProvider:
         if manifest.runtime.get("device") == "cuda":
             argv.append("--cuda")
         pcm = await asyncio.get_running_loop().run_in_executor(None, self._run, argv, text.replace("\n", " ").encode() + b"\n")
-        rate = int(manifest.configuration.get("sampleRate") or 22050)
+        # Discovery records the voice's rate (from its .onnx.json) under defaultParameters; "low" voices are 16 kHz, not 22.05.
+        rate = int(manifest.configuration.get("sampleRate") or (manifest.configuration.get("defaultParameters") or {}).get("sampleRate") or 22050)
         return wav_bytes(np.frombuffer(pcm[: len(pcm) - len(pcm) % 2], dtype="<i2").astype(np.float32) / 32768.0, rate)
 
     async def health(self) -> RuntimeHealth:

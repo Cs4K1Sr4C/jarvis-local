@@ -257,6 +257,11 @@ class VisionProvider(Protocol):
     async def describe(self, manifest: ModelManifest, images: List[bytes], prompt: str, *, parameters: Optional[dict] = None) -> str: ...
 
 
+class AudioUnderstandingProvider(Protocol):
+    async def describe_audio(self, manifest: ModelManifest, audio: bytes, prompt: str, *, parameters: Optional[dict] = None) -> str: ...
+
+
+@runtime_checkable
 class ImageGenerationProvider(Protocol):
     async def generate_image(self, manifest: ModelManifest, prompt: str, *, parameters: Optional[dict] = None,
                              init_image: Optional[bytes] = None, mask: Optional[bytes] = None) -> List[bytes]: ...
