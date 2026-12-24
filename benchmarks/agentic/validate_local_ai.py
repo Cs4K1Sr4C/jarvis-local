@@ -391,6 +391,212 @@ async def run(args) -> dict:
             ai.configure({"offline_strict": False}, by=OPERATOR)
         return f"local model answered; remote runtime refused; unknown model refused with {refused} (fail closed); {len(ai.policy.violations)} refusals recorded"
 
+    def by_backend(category, backend):
+        return next((m.id for m in ai.registry.list(category=category) if m.backend == backend and m.files.get("path")), None)
+
+    async def onnx():
+        import numpy as np
+
+        embedder = by_backend("embedding", "onnxruntime") or (_ for _ in ()).throw(Skip("no ONNX embedding model in the model directory"))
+        v = np.asarray((await gw.embed(["a ship in the harbour", "a vessel at the dock", "quarterly tax return"], model=embedder))["vectors"])
+        near, far = float(v[0] @ v[1]), float(v[0] @ v[2])
+        assert near > far + 0.2, (near, far)
+        detail = gw.provider_for(ai.registry.get(embedder))._models[embedder].providers[0]
+        notes = [f"{embedder} on {detail}: width {v.shape[1]}, similar {near:.2f}, unrelated {far:.2f}"]
+        ranker = by_backend("reranker", "onnxruntime")
+        if ranker:
+            rows = (await gw.rerank("When is the crane serviced?", ["Pancakes need flour.", "The crane is serviced every second Tuesday.",
+                                                                    "Budapest lies on the Danube."], model=ranker))["results"]
+            assert rows[0]["index"] == 1 and rows[0]["score"] > 0.5 > rows[1]["score"], rows
+            notes.append(f"{ranker} ranked the right passage first ({rows[0]['score']:.3f} against {rows[1]['score']:.3f})")
+        return "; ".join(notes)
+
+    async def transformers():
+        model = next((m.id for m in ai.registry.list(category="llm") if m.format == "safetensors" and m.files.get("kind") == "directory"), None)
+        if model is None:
+            raise Skip("no safetensors language model directory in the model directory")
+        if not (await gw.providers["transformers"].health()).ok:
+            raise Skip("torch and transformers are not installed")
+        text, _, used, ttft, seconds = await text_of(gw.chat([{"role": "user", "content": "Name the capital of France in one word."}],
+                                                             model=model, options={"max_tokens": 24, "temperature": 0}))
+        assert "paris" in text.lower() and used == model, (text, used)
+        done = gw.recent[-1]
+        stream = gw.chat([{"role": "user", "content": "Count from one to two hundred in words."}], model=model, options={"max_tokens": 200})
+        async for chunk in stream:
+            if chunk.text:
+                gw.cancel(next(iter(gw.active)))
+                break
+        try:
+            async for _ in stream:
+                pass
+        except JarvisError:
+            pass
+        assert gw.recent[-1]["status"] == "cancelled", gw.recent[-1]
+        slot = next(s for s in ai.resources.snapshot()["slots"] if s["model"] == model)
+        return (f"{model} in-process ({slot.get('detail') or 'loaded'}): {text.strip()!r}, {done['completion_tokens']} tokens at "
+                f"{done['tokens_per_s']} tokens/s after loading; a second generation was cancelled mid-answer")
+
+    async def speakers():
+        import numpy as np
+
+        from jarvis_ai.speech import resample, wav_array, wav_bytes
+
+        voiceprint = next((m.id for m in ai.registry.list(category="audio") if "speaker-embedding" in m.capabilities), None)
+        if voiceprint is None:
+            raise Skip("no speaker-embedding model in the model directory")
+        english, german = first("tts", "en"), first("tts", "de")
+        if not (english and german and shutil.which("piper")):
+            raise Skip("needs two Piper voices (English and German) to play two speakers")
+
+        async def say(voice, text):
+            samples, rate = wav_array((await gw.synthesize(text, model=voice))["audio"])
+            return resample(samples, rate, 16000)
+        a1 = await say(english, "Good morning. The harbour crane is serviced every second Tuesday, and the report is due on Friday.")
+        b1 = await say(german, "Guten Morgen. Der Hafenkran wird jeden zweiten Dienstag gewartet, der Bericht ist am Freitag fällig.")
+        a2 = await say(english, "Thank you. I will send the maintenance plan to the whole team this afternoon.")
+        b2 = await say(german, "Sehr gut. Bitte schicken Sie mir auch die Liste der Ersatzteile.")
+        gap = np.zeros(8000, dtype=np.float32)
+        talk = wav_bytes(np.concatenate([a1, gap, b1, gap, a2, gap, b2]), 16000)
+        started = time.monotonic()
+        result = await ai.speakers.diarize(talk)
+        took = time.monotonic() - started
+        order = [t["speaker"] for t in result["turns"]]
+        assert order == ["speaker 1", "speaker 2", "speaker 1", "speaker 2"], result["turns"]
+        try:
+            await ai.speakers.enroll("Second Voice", wav_bytes(b1, 16000), consent=False, by=OPERATOR)
+            raise AssertionError("a voice was enrolled without consent")
+        except JarvisError:
+            pass
+        await ai.speakers.enroll("Second Voice", wav_bytes(b1, 16000), consent=True, by=OPERATOR)
+        try:
+            await ai.speakers.identify(wav_bytes(b2, 16000))
+            raise AssertionError("identification ran while it was switched off")
+        except JarvisError:
+            pass
+        ai.speakers.set_identification(True, by=OPERATOR)
+        try:
+            known = await ai.speakers.identify(wav_bytes(b2, 16000))
+            stranger = await ai.speakers.identify(wav_bytes(a2, 16000))
+            named = [s["speaker"] for s in (await ai.speakers.diarize(talk))["speakers"]]
+        finally:
+            ai.speakers.set_identification(False, by=OPERATOR)
+            ai.speakers.forget("Second Voice", by=OPERATOR)
+        assert known["speaker"] == "Second Voice" and stranger["speaker"] is None and named == ["speaker 1", "Second Voice"], (known, stranger, named)
+        return (f"{voiceprint}: four turns by two voices found in order in {took:.1f} s for {result['duration_s']:.0f} s of audio; enrolment "
+                f"refused without consent; identification refused while off; once on, a new sentence by the enrolled voice matched "
+                f"({known['score']}) and the other voice did not; voiceprint deleted afterwards")
+
+    async def document_files():
+        import io
+        import zipfile
+
+        if ai.rag is None:
+            raise Skip("persistent memory is disabled")
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as archive:
+            archive.writestr("word/document.xml", '<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/'
+                             '2006/main"><w:body><w:p><w:r><w:t>Gantry Nine is inspected by Kestrel Marine every April.</w:t></w:r></w:p>'
+                             '</w:body></w:document>')
+        word = await ai.documents.ingest(buffer.getvalue(), "gantry.docx", by=OPERATOR)
+        page = await ai.documents.ingest(b"<html><head><title>Tugs</title></head><body><h1>Tug roster</h1><script>x()</script>"
+                                         b"<p>The tug Marlin is operated by Kestrel Marine.</p></body></html>", "tugs.html", by=OPERATOR)
+        notes = [f"Word: {word['chunks']} chunk, {word['graph']['relations']} relation", f"HTML: title {page.get('title')!r}"]
+        try:
+            import pypdf  # noqa: F401
+
+            from tests.ai.test_extensions import pdf
+            sheet = await ai.documents.ingest(pdf(["Berth Four is dredged by Kestrel Marine in October."]), "berth.pdf", by=OPERATOR)
+            notes.append(f"PDF: {sheet['pages']} page")
+        except ImportError:
+            notes.append("PDF: skipped (pypdf is not installed)")
+        found = await ai.rag.retrieve("Who inspects Gantry Nine?", by=OPERATOR, top_k=1, hops=2)
+        sources = [p["source"] for p in found["passages"]]
+        assert sources[0] == "gantry.docx" and "tugs.html" in sources, sources  # the second through the graph, by way of Kestrel Marine
+        return "; ".join(notes) + f"; question answered from {sources[0]}, with {sources[1:]} reached through the graph"
+
+    async def text_workloads():
+        model = need(tool_llm or llm, "language model")
+        for workload in ("translation", "extraction", "summarization"):
+            ai.assignments.set_workload(workload, {"model": model}, by=OPERATOR)
+        german = await ai.text.translate("The ship arrives on Monday.", target="de")
+        assert german["text"] and any(w in german["text"].lower() for w in ("schiff", "montag")), german["text"]
+        schema = {"type": "object", "required": ["name", "extension"], "properties": {"name": {"type": "string"}, "extension": {"type": "string"}}}
+        fields = await ai.text.extract("Please call Ilse Brandt on extension 4471 about the crane.", schema)
+        assert fields["valid"] and "4471" in str(fields["data"]["extension"]) and "brandt" in fields["data"]["name"].lower(), fields
+        label = await ai.text.classify("The crane broke down again and nobody answered the phone.", ["praise", "complaint", "question"])
+        assert label["label"] == "complaint", label
+        return (f"{model}: translated to {german['text'].strip()!r}; extracted {fields['data']} (schema-valid"
+                f"{', after escalation' if fields['escalated'] else ''}); classified as '{label['label']}'")
+
+    async def agents():
+        from jarvis_ai.routing import AGENT_WORKLOADS
+
+        need(llm, "language model")
+        before = ai.assignments.get()
+        answered = {}
+        try:
+            for agent in AGENT_WORKLOADS:
+                ai.assignments.set_agent(agent, {"primary": llm}, by=OPERATOR)
+            for agent in AGENT_WORKLOADS:
+                text, _, used, _, _ = await text_of(gw.chat([{"role": "user", "content": "Reply with the single word: ready"}],
+                                                           model=f"@agent/{agent}", context={"principal": f"agent:{agent}"},
+                                                           options={"max_tokens": 8}))
+                assert text.strip() and ai.registry.has(used), (agent, text, used)
+                record = gw.recent[-1]
+                assert record["agent"] == agent and record["model"] == llm, record
+                answered[agent] = used
+        finally:
+            for agent in AGENT_WORKLOADS:
+                ai.assignments.set_agent(agent, before["agents"].get(agent), by=OPERATOR)
+        return f"all {len(answered)} agents answered through their assigned local model ({llm}); each request is recorded under its agent"
+
+    async def recovery():
+        need(llm, "language model")
+        ai.add_runtime("dead", "openai-compat", "http://127.0.0.1:9", by=OPERATOR)  # nothing listens there
+        ai.registry.register({"id": "dead/model", "name": "model", "category": "llm", "format": "served", "provider": "openai-compat",
+                              "capabilities": ["chat"], "runtime": {"backend": "openai-compat", "provider": "dead", "served_name": "model",
+                                                                    "endpoint": "http://127.0.0.1:9"}}, by=OPERATOR)
+        before = ai.assignments.get()["workloads"].get("general")
+        ai.assignments.set_workload("general", {"model": "dead/model", "fallback": [llm]}, by=OPERATOR)
+        try:
+            text, _, used, _, _ = await text_of(gw.chat([{"role": "user", "content": "Say yes."}], model="@default", options={"max_tokens": 8}))
+            assert text.strip() and used == llm, (text, used)
+            state = ai.registry.get("dead/model").status
+            route = ai.router.route("@default", messages=[{"role": "user", "content": "x"}])
+            again, _, used2, _, _ = await text_of(gw.chat([{"role": "user", "content": "Say yes."}], model="@default", options={"max_tokens": 8}))
+            assert again.strip() and used2 == llm
+        finally:
+            ai.assignments.set_workload("general", before, by=OPERATOR)
+            ai.remove_runtime("dead", by=OPERATOR)
+            ai.registry.remove("dead/model", by=OPERATOR)
+        return (f"the assigned model's runtime was down: the request was answered by the fallback {used}; the dead model is now '{state}' and "
+                f"the router's first choice is {route.candidates[0].manifest.id}; the next request went straight to the fallback")
+
+    async def voice_turn():
+        asr, voice = first("asr"), first("tts", "en")
+        if "en" not in spoken or not (asr and voice):
+            raise Skip("needs an English recording, a faster-whisper model and a Piper voice")
+        need(llm, "language model")
+        started = time.monotonic()
+        heard = await gw.transcribe(spoken["en"], language="en", model=asr)
+        t_asr = time.monotonic() - started
+        sentence, t_first, t_sentence = "", None, None
+        async for chunk in gw.chat([{"role": "system", "content": "Answer in one short sentence."}, {"role": "user", "content": heard["text"]}],
+                                   model=llm, options={"max_tokens": 48}):
+            if chunk.text and t_first is None:
+                t_first = time.monotonic() - started
+            sentence += chunk.text
+            if any(mark in sentence for mark in ".!?") and len(sentence) > 8:
+                t_sentence = time.monotonic() - started
+                gw.cancel(next(iter(gw.active), ""))  # the first sentence is enough to start speaking
+                break
+        assert sentence.strip(), "the model said nothing"
+        audio = (await gw.synthesize(sentence.strip(), model=voice))["audio"]
+        total = time.monotonic() - started
+        assert len(audio) > 2000
+        return (f"speech in → first audio out: {total:.2f} s (recognition {t_asr:.2f} s, first token at {t_first:.2f} s, first sentence at "
+                f"{(t_sentence or total):.2f} s, synthesis {total - (t_sentence or t_first):.2f} s); all on CPU unless a GPU is listed above")
+
     with ConnectionWatch() as watch:
         await check("hardware detection", hardware)
         await check("model discovery (header-only scan)", discovery)
@@ -408,6 +614,14 @@ async def run(args) -> dict:
         await check("knowledge-graph extraction by a real model", graph_model)
         await check("vision model through the gateway", vision)
         await check("video timeline with real ffmpeg and real speech recognition", video)
+        await check("ONNX Runtime: embeddings and reranking in-process", onnx)
+        await check("Transformers: in-process generation and cancellation", transformers)
+        await check("speaker diarization, and identification only with consent", speakers)
+        await check("document files into the library (Word, HTML, PDF)", document_files)
+        await check("text workloads: translation, extraction, classification", text_workloads)
+        await check("all ten agents answer through assigned local models", agents)
+        await check("model failure and recovery", recovery)
+        await check("voice turn latency", voice_turn)
         await check("offline-strict fails closed", offline)
 
         async def sovereignty():

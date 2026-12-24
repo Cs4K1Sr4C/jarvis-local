@@ -17,7 +17,7 @@ flowchart LR
   RM --> HW[HardwareMonitor<br/>nvidia-smi / NVML]
   R --> REG[(ModelRegistry<br/>manifests · lifecycle · revisions)]
   G --> PR{{Providers}}
-  PR --> O[Ollama] & V[OpenAI-compatible<br/>vLLM · llama.cpp · TensorRT-LLM front end] & T[Triton KServe v2] & W[faster-whisper] & PI[Piper]
+  PR --> O[Ollama] & V[OpenAI-compatible<br/>vLLM · llama.cpp · TensorRT-LLM front end] & T[Triton KServe v2] & OX[ONNX Runtime] & TF[Transformers] & W[faster-whisper] & PI[Piper]
   G -.->|ai.inference, no prompt or output| L[(Audit ledger)]
   POL -.->|ai.security.blocked, actor ARES| L
 ```
@@ -35,6 +35,9 @@ flowchart LR
 | Modalities | `speech.py`, `multimodal.py`, `rag.py`, `bench.py` | Local ASR/TTS and interaction profiles, vision, image generation, audio understanding, video timelines, document retrieval, reproducible benchmarks. |
 | Knowledge graph | `graph.py` | Entities and relations extracted from ingested documents, stored in SQLite under the same memory scopes, queried over one or more hops. |
 | Spatial | `spatial.py` | Mesh measurement (OBJ, STL, glTF/GLB), Three.js scene analysis, parametric configuration checks. |
+| In-process adapters | `providers/onnx.py`, `providers/transformers.py` | ONNX Runtime (embeddings, reranking, classification, speaker embeddings; CUDA or TensorRT execution providers when present) and Hugging Face Transformers (generation and embeddings from safetensors directories). |
+| Speakers | `speakers.py` | Who spoke when, and identification of enrolled voices with recorded consent. |
+| Documents and text | `documents.py` | Text from PDF, Office, OpenDocument, HTML, e-mail and image files; translation, summarisation, classification and schema-validated extraction. |
 | Triton | `providers/triton.py` | Native KServe v2 HTTP adapter: generate stream, repository load/unload, statistics, embeddings through `/infer`. |
 | Control | `jarvis_ops/ai_api.py`, `static/localai.js` | Operator API and the Local AI view. |
 
@@ -181,29 +184,56 @@ which objects rest on, sit above or intersect each other, and
 and suggests the nearest valid value. A model may propose changes; proposals
 are validated and returned, never applied.
 
+**In-process models.** An ONNX directory (`model.onnx`, `tokenizer.json`, `config.json`) is registered as an embedding,
+reranker or classification model according to its configuration and runs through ONNX Runtime; set
+`runtime.executionProviders` in the manifest to choose TensorRT or CUDA, and the load reports which one was used. A
+safetensors model directory that no server is serving runs through Transformers, one generation at a time. Only
+safetensors weights are loaded, repository code is never executed and nothing is fetched.
+
+**Speakers.** With a speaker-embedding model in the model directory (for example a WeSpeaker ONNX file),
+`POST /api/ai/speech/transcribe` with `diarize: true` labels each segment with its speaker. Naming a speaker needs
+three things: the operator enrols the voice and states that the person consented, only a numeric voiceprint is stored,
+and identification is switched on. A voiceprint can be deleted at any time.
+
+**Document files.** `POST /api/ai/documents` accepts a `file` (base64) with a `filename`: PDF (needs `pypdf`), Word,
+PowerPoint, Excel, OpenDocument, HTML, e-mail, CSV, JSON, text, or an image. Files are parsed for text only; macros,
+scripts and XML entity declarations are not processed. Pages without text go to the vision model when one is
+registered, otherwise the result says how many were skipped. `preview: true` shows what would be stored.
+
+**Text workloads.** `POST /api/ai/text/{translate|summarize|classify|extract}` runs the model assigned to that
+workload. Labels and schemas are validated; an answer that does not fit is returned as invalid, not passed on.
+
+**Runtime health.** A stream that produces nothing for `ai.stall_timeout_s` (60 s) raises `ai.runtime.unresponsive`
+and, if nothing was said yet, the request moves to the next local candidate. An out-of-memory failure while the device
+reports enough free memory raises `ai.gpu.fragmentation_suspected`. Managed runtimes can be restarted from the
+Runtimes tab. A model that is asked for by name and is quarantined or deprecated is refused, not replaced.
+
 ## Validating on your machine
 
 `python -m benchmarks.agentic.validate_local_ai --home <jarvis home> --llm <ollama model>`
-(optional `--tool-llm`, `--embed`, `--vision`, `--json report.json`) runs 19
+(optional `--tool-llm`, `--embed`, `--vision`, `--json report.json`) runs 27
 checks against the real runtimes on the machine: loading and unloading,
 streaming, cancellation, admission limits, tool calls, embeddings, a
-Piper-to-Whisper round trip, retrieval, vision, the video timeline and
-offline-strict. It fails if any connection leaves the loopback interface.
+Piper-to-Whisper round trip, retrieval, vision, the video timeline, the in-process
+adapters, speakers, document files, text workloads, all ten agents, failure and
+recovery, voice turn latency and offline-strict. It fails if any connection leaves the loopback interface.
 
-On 2026-12-23 it passed 19 of 19 on a CPU-only Linux machine with Ollama
-0.40.25, faster-whisper 1.2.1 (tiny) and Piper 1.9.2 (English, German and
-Hungarian voices), using smollm2:360m, qwen2.5:1.5b, all-minilm:22m and
-moondream:1.8b.
+On 2026-12-24 it passed 27 of 27 on a CPU-only Linux machine with Ollama
+0.40.25, faster-whisper 1.2.1 (tiny), Piper 1.9.2 (English, German and
+Hungarian voices), ONNX Runtime 1.29, torch 2.16 and Transformers 5.27, using
+smollm2:360m, qwen2.5:1.5b, all-minilm:22m, moondream:1.8b, all-MiniLM-L6-v2 and
+ms-marco-MiniLM-L6-v2 (ONNX), WeSpeaker ResNet34 and SmolLM2-135M. A spoken
+question reached the first spoken answer in about 2.5 s on that CPU.
 
 ## Limits
 
-- Verified against real software on CPU only: Ollama, faster-whisper, Piper
-  and ffmpeg. Not yet run against a physical NVIDIA GPU, vLLM, llama.cpp,
+- Verified against real software on CPU only: Ollama, faster-whisper, Piper,
+  ONNX Runtime, Transformers and ffmpeg. Not yet run against a physical NVIDIA GPU, vLLM, llama.cpp,
   TensorRT-LLM or a real `tritonserver`; those adapters are tested against
   protocol-level stand-ins. Run the validation script on the target machine.
 - The Triton adapter speaks KServe v2 over HTTP, not gRPC. TensorRT-LLM is
-  reached through Triton or its OpenAI-compatible front end. There are no
-  in-process Transformers or ONNX Runtime adapters.
+  reached through Triton or its OpenAI-compatible front end. The ONNX adapter
+  does not generate text, and the Transformers adapter does not batch.
 - Memory planning covers models whose files are known. A model served by an
   external runtime is "held by its runtime": its memory is observed on the GPU
   as a whole, not attributed or evicted.
@@ -214,9 +244,12 @@ moondream:1.8b.
 - Video and 3D support is analysis. Generating video or 3D assets is not
   implemented; the manifest categories exist so such models can be registered.
 - Audio understanding beyond the signal profile needs an audio-language model;
-  that path is tested only against a stand-in. Speaker labels appear only when
-  the transcription server supplies them.
-- The pattern graph extractor is tuned for English. In German it over-reports
-  (capitalised nouns), and it treats weekday and month names as entities.
+  that path is tested only against a stand-in.
+- Diarization assumes one voice at a time; overlapping speech is given to one
+  speaker. It was verified with synthetic voices, not with recorded people.
+- Sensitive data is not encrypted at rest beyond the secrets vault; voiceprints
+  and documents rely on the protection of the Jarvis home directory.
+- The pattern graph extractor is tuned for English. In German it skips single
+  nouns that follow an article, which can also skip a real name.
 - With small models, answers may omit citations and model-based graph
   extraction often falls back to the pattern matcher.

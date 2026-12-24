@@ -116,6 +116,13 @@ class LocalAI:
         self.voice = InteractionProfiles(self.settings, self.registry)
         self.gateway.add_provider(FasterWhisperProvider())
         self.gateway.add_provider(PiperProvider(allowed=tuple(cfg.launchers)))
+        from jarvis_ai.providers.onnx import OnnxRuntimeProvider
+        from jarvis_ai.providers.transformers import TransformersProvider
+        from jarvis_ai.speakers import SpeakerService
+
+        self.gateway.add_provider(OnnxRuntimeProvider())
+        self.gateway.add_provider(TransformersProvider())
+        self.speakers = SpeakerService(self.gateway, db, self.settings, obs, is_admin=is_admin)
         from jarvis_ai.bench import BenchmarkEngine
         from jarvis_ai.multimodal import MultimodalService
 
@@ -123,6 +130,10 @@ class LocalAI:
         from jarvis_ai.spatial import SpatialService
 
         self.spatial = SpatialService(self.gateway)
+        from jarvis_ai.documents import DocumentService, TextService
+
+        self.documents = DocumentService(self)
+        self.text = TextService(self.gateway)
         self.benchmarks = BenchmarkEngine(self, db, obs)
         self.rag = None  # set by attach_memory when persistent memory is enabled
         self.loop: Optional[asyncio.AbstractEventLoop] = None

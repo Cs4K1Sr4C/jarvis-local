@@ -39,7 +39,7 @@ _NAME_HINTS = (  # first match wins; applied to lower-cased names and architectu
     ("image-generation", ("stable-diffusion", "sdxl", "flux", "diffusion", "unet")),
     ("vision", ("clip", "siglip", "vit-", "yolo", "detr", "dino", "ocr")),
     ("multimodal", ("llava", "qwen2-vl", "qwen-vl", "pixtral", "internvl", "minicpm-v", "phi-3-vision", "vision-instruct", "mmproj")),
-    ("audio", ("qwen-audio", "clap", "audio")),
+    ("audio", ("qwen-audio", "clap", "audio", "wespeaker", "voxceleb", "ecapa", "titanet", "speaker")),
     ("classification", ("classif", "sentiment", "deberta", "roberta")),
 )
 _TASKS = {
@@ -238,6 +238,24 @@ def describe_directory(directory: str, names: List[str]) -> Optional[dict]:
                 "architecture": "whisper" if whisper else "ctranslate2", "runtime": {"backend": "faster-whisper" if whisper else "ctranslate2"},
                 "capabilities": ["timestamps", "language-detection"] if whisper else [],
                 "hardwareRequirements": {"supportedPrecisions": ["int8", "fp16", "fp32"], "cudaRequired": False}}
+    graphs = [n for n in names if n.lower().endswith(".onnx")]
+    if config and graphs and not weights and "tokenizer.json" in lower:  # a text model exported to ONNX, with its tokenizer
+        architectures = config.get("architectures") or []
+        labels = config.get("id2label") or {}
+        if any(a.endswith("ForSequenceClassification") for a in architectures):
+            category = "reranker" if len(labels) <= 1 else "classification"
+        elif any(a.endswith(("ForCausalLM", "LMHeadModel")) for a in architectures):
+            category = "llm"  # registered so it is visible; the ONNX adapter does not generate text
+        else:
+            category = guess_category(base, default="embedding")
+        size = max(os.path.getsize(os.path.join(directory, n)) for n in graphs)
+        return {"name": base, "category": category, "format": "onnx", "architecture": str(config.get("model_type", "onnx")),
+                "runtime": {"backend": "onnxruntime"},
+                "configuration": {"maxContextLength": config.get("max_position_embeddings")},
+                "compatibility": {"embedding": config.get("hidden_size"), "architectures": architectures,
+                                  "labels": [labels[k] for k in sorted(labels, key=lambda k: int(k))] if len(labels) > 1 else None},
+                "memory": {"weightsMB": round(size / 2**20), "estimated": True},
+                "hardwareRequirements": {"supportedPrecisions": ["fp32", "fp16", "int8"], "cudaRequired": False}}
     if config and weights:
         architectures = config.get("architectures") or []
         model_type = str(config.get("model_type", "unknown"))
@@ -283,7 +301,12 @@ def describe_file(path: str) -> Optional[dict]:
                     "configuration": {"defaultParameters": {"sampleRate": (sidecar.get("audio") or {}).get("sample_rate"),
                                                             "speakers": sidecar.get("num_speakers", 1)}},
                     "hardwareRequirements": {"supportedPrecisions": ["fp32"], "cudaRequired": False}}
-        return {"name": stem, "category": guess_category(stem), "format": "onnx", "architecture": "onnx",
+        where = os.path.basename(os.path.dirname(path))
+        category = guess_category(stem, where)
+        speaker = category == "audio" and any(h in f"{stem} {where}".lower() for h in ("wespeaker", "voxceleb", "ecapa", "titanet", "speaker"))
+        return {"name": stem, "category": category, "format": "onnx", "architecture": "onnx",
+                "capabilities": ["speaker-embedding"] if speaker else [],
+                "memory": {"weightsMB": round(os.path.getsize(path) / 2**20), "estimated": True},
                 "runtime": {"backend": "onnxruntime"}, "hardwareRequirements": {"supportedPrecisions": ["fp32", "fp16", "int8"], "cudaRequired": False}}
     if lower.endswith((".engine", ".plan")):
         return {"name": stem, "category": guess_category(stem, default="llm"), "format": "tensorrt", "architecture": "tensorrt",

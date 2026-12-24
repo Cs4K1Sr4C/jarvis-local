@@ -29,7 +29,8 @@ from typing import Callable, Dict, List, Optional
 logger = logging.getLogger(__name__)
 
 _QUERY = ("index,uuid,name,memory.total,memory.used,memory.free,utilization.gpu,utilization.memory,temperature.gpu,"
-          "power.draw,power.limit,driver_version,pci.bus_id,compute_cap")
+          "power.draw,power.limit,driver_version,pci.bus_id,compute_cap,"
+          "pcie.link.gen.current,pcie.link.gen.max,pcie.link.width.current,pcie.link.width.max")
 
 # Compute capability → what the card can do. Sources: NVIDIA's CUDA GPU compute capability table.
 _TENSOR_CORES_FROM = 7.0  # Volta and newer (the GTX 16xx series, also 7.5, is the exception: no tensor cores)
@@ -58,6 +59,7 @@ class GPU:
     driver: Optional[str] = None
     pci_bus: Optional[str] = None
     compute_capability: Optional[float] = None
+    pcie: Optional[dict] = None  # negotiated link: generation, width, and whether it is below what the card supports
     processes: List[dict] = field(default_factory=list)  # [{"pid", "name", "memory_mb"}]
 
     @property
@@ -101,6 +103,15 @@ def _number(value: str) -> Optional[float]:
         return None  # "[N/A]", "[Not Supported]"
 
 
+def _pcie(gen, gen_max, width, width_max) -> Optional[dict]:
+    """PCIe link as negotiated and as the card supports. A card in a slower or narrower slot loads models more slowly."""
+    if gen is None and width is None:
+        return None
+    reduced = bool((gen and gen_max and gen < gen_max) or (width and width_max and width < width_max))
+    return {"generation": int(gen) if gen else None, "generationMax": int(gen_max) if gen_max else None,
+            "width": int(width) if width else None, "widthMax": int(width_max) if width_max else None, "reduced": reduced}
+
+
 def parse_nvidia_smi(text: str) -> List[GPU]:
     """Parse ``nvidia-smi --query-gpu=<_QUERY> --format=csv,noheader,nounits`` output."""
     gpus = []
@@ -108,7 +119,7 @@ def parse_nvidia_smi(text: str) -> List[GPU]:
         cells = [c.strip() for c in row]
         if len(cells) < 6 or _number(cells[0]) is None:
             continue
-        cells += [""] * (14 - len(cells))
+        cells += [""] * (18 - len(cells))
         total, used, free = (_number(cells[3]) or 0.0), (_number(cells[4]) or 0.0), _number(cells[5])
         util, mem_util = _number(cells[6]), _number(cells[7])
         gpus.append(GPU(
@@ -117,7 +128,8 @@ def parse_nvidia_smi(text: str) -> List[GPU]:
             utilization=util / 100 if util is not None else None,
             memory_utilization=mem_util / 100 if mem_util is not None else None,
             temperature_c=_number(cells[8]), power_w=_number(cells[9]), power_limit_w=_number(cells[10]),
-            driver=cells[11] or None, pci_bus=cells[12] or None, compute_capability=_number(cells[13])))
+            driver=cells[11] or None, pci_bus=cells[12] or None, compute_capability=_number(cells[13]),
+            pcie=_pcie(*(_number(c) for c in cells[14:18]))))
     return gpus
 
 

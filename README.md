@@ -193,7 +193,7 @@ assistant as before; turns that need several domains become a mission.
 
 ### Local AI
 
-`jarvis_ai` manages local models as resources: NVIDIA hardware detection and monitoring, a model registry with integrity checks, runtime adapters (Ollama, any OpenAI-compatible server such as vLLM or llama.cpp, Triton, faster-whisper, Piper), VRAM-aware loading and eviction, per-agent and per-workload model assignment, local speech, document retrieval with a knowledge graph, video, audio and 3D analysis, and an offline-strict mode that fails closed instead of reaching outside the machine. The dashboard's **Local AI** view controls all of it. See [docs/local-ai.md](docs/local-ai.md).
+`jarvis_ai` manages local models as resources: NVIDIA hardware detection and monitoring, a model registry with integrity checks, runtime adapters (Ollama, any OpenAI-compatible server such as vLLM or llama.cpp, Triton, ONNX Runtime, Transformers, faster-whisper, Piper), VRAM-aware loading and eviction, per-agent and per-workload model assignment, local speech, document retrieval with a knowledge graph, video, audio and 3D analysis, and an offline-strict mode that fails closed instead of reaching outside the machine. The dashboard's **Local AI** view controls all of it. See [docs/local-ai.md](docs/local-ai.md).
 
 ![Local AI hardware view](docs/dashboard/23-local-ai-hardware.png)
 

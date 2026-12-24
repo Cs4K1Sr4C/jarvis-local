@@ -219,6 +219,8 @@ class AIConfig:
     default_concurrency: int = 2
     max_queue: int = 64
     request_timeout_s: float = 120.0
+    # A stream that produces nothing for this long is treated as an unresponsive runtime (0 disables the check).
+    stall_timeout_s: float = 60.0
     load_timeout_s: float = 180.0
     # Escalation to a stronger local model when validation fails
     escalation: bool = True

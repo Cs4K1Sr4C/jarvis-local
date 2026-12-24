@@ -70,6 +70,9 @@ class LocalAIAPI:
         r("POST", "/api/ai/speech/profiles/{id}/{verb}", self.profile_action)
         r("POST", "/api/ai/speech/synthesize", self.synthesize)
         r("POST", "/api/ai/speech/transcribe", self.transcribe)
+        r("GET", "/api/ai/speakers", self.speakers)
+        r("POST", "/api/ai/speakers/{verb}", self.speaker_action)
+        r("POST", "/api/ai/text/{verb}", self.text)
         r("GET", "/api/ai/benchmarks", self.benchmarks)
         r("POST", "/api/ai/benchmarks", self.benchmark)
         r("POST", "/api/ai/vision", self.vision)
@@ -254,6 +257,8 @@ class LocalAIAPI:
         if verb == "stop":
             await ai.runtimes.stop(id, by_admin=True)
             return ai.runtimes.status(id)
+        if verb == "restart":
+            return await ai.runtimes.restart(id, by_admin=True)
         if verb == "log":
             return {"log": self.rt.obs.redactor.redact(ai.runtimes.log(id))}
         raise NotFound(f"unknown runtime action '{verb}'")
@@ -300,9 +305,54 @@ class LocalAIAPI:
     async def transcribe(self, q, b):
         profile = self.ai.voice.active()
         started = time.monotonic()
-        result = await self.ai.gateway.transcribe(_blob(b.get("audio"), "audio"), language=b.get("language") or profile["language"],
+        audio = _blob(b.get("audio"), "audio")
+        result = await self.ai.gateway.transcribe(audio, language=b.get("language") or profile["language"],
                                                   timestamps=True, model=b.get("model") or profile["asr_model"])
+        if b.get("diarize"):
+            voices = await self.ai.speakers.diarize(audio, segments=result.get("segments") or None,
+                                                    max_speakers=int(b["max_speakers"]) if b.get("max_speakers") else None)
+            result = dict(result, segments=voices.get("segments", result.get("segments")), speakers=voices["speakers"],
+                          turns=voices["turns"], speaker_model=voices["model"])
         return dict(result, ms=round((time.monotonic() - started) * 1000.0, 1))
+
+    async def speakers(self, q, b):
+        return self.ai.speakers.describe()
+
+    async def speaker_action(self, q, b, verb):
+        speakers = self.ai.speakers
+        if verb == "diarize":
+            return await speakers.diarize(_blob(b.get("audio"), "audio"), model=b.get("model"),
+                                          max_speakers=int(b["max_speakers"]) if b.get("max_speakers") else None)
+        if verb == "identify":
+            return await speakers.identify(_blob(b.get("audio"), "audio"), model=b.get("model"))
+        if verb == "enroll":
+            (name,) = _need(b, "name")
+            self._audit("ai.speaker.enroll", name=name, consent=b.get("consent") is True)  # the recording itself is never logged
+            return await speakers.enroll(name, _blob(b.get("audio"), "audio"), consent=b.get("consent"), by=OPERATOR, model=b.get("model"))
+        if verb == "forget":
+            (name,) = _need(b, "name")
+            self._audit("ai.speaker.forget", name=name)
+            speakers.forget(name, by=OPERATOR)
+            return speakers.describe()
+        if verb == "identification":
+            self._audit("ai.speaker.identification", enabled=bool(b.get("enabled")))
+            speakers.set_identification(bool(b.get("enabled")), by=OPERATOR)
+            return speakers.describe()
+        raise NotFound(f"unknown speaker action '{verb}'")
+
+    async def text(self, q, b, verb):
+        """Translation, summarisation, classification and structured extraction on the assigned local models."""
+        service = self.ai.text
+        (text,) = _need(b, "text")
+        if verb == "translate":
+            return await service.translate(text, target=_need(b, "target")[0], source=b.get("source"), model=b.get("model"))
+        if verb == "summarize":
+            return await service.summarize(text, sentences=int(b.get("sentences") or 3), language=b.get("language"), model=b.get("model"))
+        if verb == "classify":
+            return await service.classify(text, b.get("labels"), model=b.get("model"))
+        if verb == "extract":
+            return await service.extract(text, _need(b, "schema")[0], instructions=b.get("instructions"), model=b.get("model"))
+        raise NotFound(f"unknown text operation '{verb}'")
 
     # -- benchmarks ----------------------------------------------------------
     async def benchmarks(self, q, b):
@@ -357,6 +407,16 @@ class LocalAIAPI:
         return self.ai.rag
 
     async def ingest(self, q, b):
+        """Add a document: ``text`` + ``source``, or a ``file`` (base64) + ``filename`` (PDF, Word, HTML, … or an image)."""
+        if b.get("file"):
+            (filename,) = _need(b, "filename")
+            data = _blob(b.get("file"), "file")
+            self._audit("ai.document.ingest", source=filename, bytes=len(data))
+            if b.get("preview"):  # read the file and show what would be stored, without storing it
+                document = await self.ai.documents.read(data, filename)
+                return dict(document, text=document["text"][:4000], preview=True)
+            return await self.ai.documents.ingest(data, filename, by=OPERATOR, title=b.get("title"), metadata=b.get("metadata"),
+                                                  graph=b.get("graph", "pattern"))
         text, source = _need(b, "text", "source")
         self._audit("ai.document.ingest", source=source, chars=len(text))
         return await self._rag().ingest(text, source=source, by=OPERATOR, title=b.get("title"), metadata=b.get("metadata"),

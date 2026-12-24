@@ -25,7 +25,7 @@ LOADERS.ai = async () => {
   const pages = {
     hardware: () => api("GET", "/api/ai/hardware"), models: () => api("GET", "/api/ai/models"), config: () => api("GET", "/api/ai/assignments"),
     runtimes: async () => ({ ...(await api("GET", "/api/ai/runtimes")), live: await api("GET", "/api/ai/inference") }),
-    speech: () => api("GET", "/api/ai/speech"), bench: () => api("GET", "/api/ai/benchmarks"), knowledge: () => api("GET", "/api/ai/graph"),
+    speech: async () => ({ ...(await api("GET", "/api/ai/speech")), speakers: await api("GET", "/api/ai/speakers") }), bench: () => api("GET", "/api/ai/benchmarks"), knowledge: () => api("GET", "/api/ai/graph"),
   };
   return { overview, page: await quiet(pages[aiUi.tab]()) };
 };
@@ -98,6 +98,7 @@ AI_PAGE.hardware = (d, o) => {
       kv([["Temperature", h("span", { class: hot ? "bad" : "" }, g.temperature_c === null ? "–" : `${g.temperature_c} °C${hot ? " — over the limit" : ""}`)],
         ["Power", g.power_w === null ? "–" : `${num(g.power_w, 0)} W${g.power_limit_w ? ` of ${num(g.power_limit_w, 0)} W` : ""}`],
         ["Precision", (prof.precisions || []).join(", ") || "–"],
+        ["PCIe link", g.pcie ? h("span", { class: g.pcie.reduced ? "bad" : "" }, `gen ${g.pcie.generation || "?"} ×${g.pcie.width || "?"}${g.pcie.reduced ? ` — below what the card supports (gen ${g.pcie.generationMax} ×${g.pcie.widthMax}); models load more slowly` : ""}`) : "not reported"],
         ["Largest model that fits", prof.largestModelB ? Object.entries(prof.largestModelB).map(([q, b]) => `${q}: ~${b} B params`).join(" · ") : "–"]]),
       h("div", { class: "dim small" }, "“Largest model” is an estimate from free memory: weights plus KV cache and runtime overhead at a 4k context. A load confirms it."),
       h("div", { class: "grid cols-2 tight" }, spark(hist.map((x) => x.used), g.memory_total_mb, "VRAM used", "MB"), spark(hist.map((x) => (x.util || 0) * 100), 100, "Utilisation", "%")));
@@ -275,6 +276,7 @@ AI_PAGE.runtimes = (d, o) => {
       { title: "", cell: (r) => h("span", { class: "row" },
         r.endpoint ? h("button", { class: "btn small", onclick: () => act("Models synchronised", () => api("POST", `/api/ai/runtimes/${r.name}/sync`, {})) }, "Sync models") : null,
         r.managed ? h("button", { class: "btn small", onclick: async () => openDrawer(`${r.name} log`, h("pre", {}, (await api("POST", `/api/ai/runtimes/${r.name}/log`, {})).log || "(empty)")) }, "Log") : null,
+        r.managed ? h("button", { class: "btn small", title: "Stop the process and start it again with the same command", onclick: () => act("Runtime restarted", () => api("POST", `/api/ai/runtimes/${r.name}/restart`, {})) }, "Restart") : null,
         r.managed && r.managed.running ? h("button", { class: "btn small danger", onclick: () => act("Runtime stopped", () => api("POST", `/api/ai/runtimes/${r.name}/stop`, {})) }, "Stop") : null,
         r.endpoint && !["default", "ollama"].includes(r.name) ? h("button", { class: "btn small danger", onclick: () => confirm(`Remove runtime ${r.name}?`) && act("Runtime removed", () => api("DELETE", `/api/ai/runtimes/${r.name}`)) }, "Remove") : null) }], d.runtimes),
       add, h("div", { class: "dim small" }, `Register a server that is already running (vLLM, llama.cpp, TensorRT-LLM or Triton behind an OpenAI-compatible front end, Ollama, a speech or image server). ${d.mode.allow_external ? "External endpoints are allowed." : "Only endpoints on this machine are accepted."} `,
@@ -315,10 +317,28 @@ AI_PAGE.speech = (d, o) => {
   const sp = aiUi.spoken, out = !sp ? null : sp.busy ? h("div", { class: "dim small" }, "Synthesising…") : sp.error ? h("div", { class: "bad small" }, sp.error)
     : h("div", { class: "small" }, h("audio", { controls: true, src: sp.url }), h("div", { class: "dim" }, `${sp.model} · ${ms(sp.ms)} to synthesise`));
   const listen = async (e) => { const file = e.target.files[0]; if (!file) return; aiUi.heard = { busy: true }; render();
-    const r = await quiet(api("POST", "/api/ai/speech/transcribe", { audio: await b64(file) })); aiUi.heard = r.unavailable ? { error: r.unavailable } : r; render(); };
+    const r = await quiet(api("POST", "/api/ai/speech/transcribe", { audio: await b64(file), diarize: d.speakers.models.length > 0 })); aiUi.heard = r.unavailable ? { error: r.unavailable } : r; render(); };
   const hd = aiUi.heard, heard = !hd ? null : hd.busy ? h("div", { class: "dim small" }, "Transcribing…") : hd.error ? h("div", { class: "bad small" }, hd.error)
     : h("div", { class: "small" }, h("strong", {}, hd.text || "(silence)"), h("div", { class: "dim" }, `${hd.model} · language ${hd.language || "?"} · ${ms(hd.ms)}`),
-      (hd.segments || []).map((g) => h("div", { class: "mono dim" }, `${num(g.start, 2)}–${num(g.end, 2)} s  ${g.text}`)));
+      (hd.speakers || []).length ? h("div", { class: "dim" }, `Voices: ${hd.speakers.map((v) => `${v.speaker} (${num(v.seconds, 1)} s)`).join(", ")}`) : null,
+      (hd.segments || []).map((g) => h("div", { class: "mono dim" }, `${num(g.start, 2)}–${num(g.end, 2)} s  ${g.speaker ? `[${g.speaker}] ` : ""}${g.text}`)));
+  const vs = d.speakers, voiceOk = vs.models.length > 0;
+  const enrol = h("form", { class: "stack", onsubmit: async (e) => { e.preventDefault(); const f = e.target, file = f.sample.files[0]; if (!file) return;
+    const audio = await b64(file); act("Voice enrolled", () => api("POST", "/api/ai/speakers/enroll", { name: f.who.value.trim(), consent: f.consent.checked, audio })); } },
+    h("div", { class: "row" }, h("input", { name: "who", placeholder: "Name", required: true, maxlength: "60", "aria-label": "Speaker name" }),
+      h("input", { name: "sample", type: "file", accept: "audio/wav,.wav", required: true, "aria-label": "A WAV recording of this person" })),
+    h("label", { class: "check" }, h("input", { type: "checkbox", name: "consent", required: true }), "This person has agreed to have their voice recognised"),
+    h("div", { class: "row" }, h("button", { class: "btn", disabled: !voiceOk }, "Enrol voice"), h("span", { class: "dim small" }, "Only a numeric voiceprint is kept, never the recording. At least 2 s of speech.")));
+  const voices = panel("Speakers", h("div", { class: "stack" },
+    voiceOk ? h("div", { class: "dim small" }, `Voices are told apart by ${vs.models[0]}. Recognition above labels each segment with its speaker.`)
+      : h("div", { class: "empty" }, "No speaker-embedding model is registered. Put one (for example a WeSpeaker ONNX file) in the model directory and scan."),
+    h("label", { class: "check", title: "Off: speakers are only numbered. On: enrolled voices are named." }, h("input", { type: "checkbox", checked: vs.identification,
+      onchange: (e) => act(e.target.checked ? "Identification on" : "Identification off", () => api("POST", "/api/ai/speakers/identification", { enabled: e.target.checked })) }), "Name enrolled speakers (identification)"),
+    enrol,
+    vs.enrolled.length ? table([{ title: "Enrolled", cell: (v) => h("strong", {}, v.name) }, { title: "Recordings", cell: (v) => v.samples }, { title: "Speech", cell: (v) => `${num(v.seconds, 1)} s` },
+      { title: "Consent recorded", cell: (v) => clock(v.consent_at) },
+      { title: "", cell: (v) => h("button", { class: "btn small danger", onclick: () => confirm(`Delete the voiceprint of ${v.name}?`) && act("Voiceprint deleted", () => api("POST", "/api/ai/speakers/forget", { name: v.name })) }, "Forget") }], vs.enrolled)
+      : h("div", { class: "dim small" }, "Nobody is enrolled.")));
   const models = (rows, what) => table([{ title: "Model", cell: (m) => h("span", { class: "mono" }, m.id) }, { title: "Engine", cell: (m) => m.backend }, { title: "Languages", cell: (m) => (m.languages || []).join(", ") || "not declared" }, { title: "State", cell: (m) => pill(m.status) }], rows,
     (m) => showModel(m.id));
   return [
@@ -343,6 +363,7 @@ AI_PAGE.speech = (d, o) => {
           d.tts.length ? null : h("div", { class: "dim small" }, "No local TTS model is registered. Put a Piper voice (.onnx with its .json) in the model directory, or register a speech server as a runtime."))),
         panel("Try recognition", h("div", { class: "stack" }, h("label", { class: "field" }, h("span", {}, "A WAV recording"), h("input", { type: "file", accept: "audio/wav,.wav", disabled: !d.asr.length, onchange: listen })), heard,
           d.asr.length ? null : h("div", { class: "dim small" }, "No local ASR model is registered. Put a faster-whisper model directory in the model directory, or register a speech server as a runtime."))))),
+    voices,
     h("div", { class: "grid cols-2" }, panel("Speech recognition models", models(d.asr)), panel("Speech synthesis models", models(d.tts))),
   ];
 };
@@ -416,6 +437,28 @@ AI_PAGE.knowledge = (d) => {
     h("div", { class: "row" }, h("button", { class: "btn" }, "Add document"),
       h("button", { type: "button", class: "btn", title: "Use after changing the embedding model: switches to it now and drops graph facts whose document is gone",
         onclick: () => act("Index rebuilt", () => api("POST", "/api/ai/reindex", {})) }, "Rebuild index")));
+  const upload = async (e) => { const file = e.target.files[0]; if (!file) return; const body = { file: await b64(file), filename: file.name };
+    e.target.value = "";
+    run("file", async () => { const r = await api("POST", "/api/ai/documents", body); refresh(); return r; }); };
+  const filed = shown(kb.file, "Reading the file…", (r) => h("div", { class: "small" }, h("strong", {}, `${r.format.toUpperCase()} stored: ${r.chunks} passage${r.chunks === 1 ? "" : "s"}, ${num(r.chars, 0)} characters`),
+    h("div", { class: "dim" }, [r.pages ? `${r.pages} pages` : null, r.ocr_pages ? `${r.ocr_pages} read by the vision model` : null, r.graph ? `${r.graph.entities} entities, ${r.graph.relations} relations` : null].filter(Boolean).join(" · ")),
+    (r.notes || []).map((n) => h("div", { class: "bad" }, n))));
+  const tool = h("form", { class: "stack", onsubmit: (e) => { e.preventDefault(); const f = e.target, op = f.op.value, text = f.text.value;
+    Object.assign(kb, { op, text, arg: f.arg.value });
+    let body = { text };
+    if (op === "translate") body.target = f.arg.value.trim() || "en";
+    if (op === "classify") body.labels = f.arg.value.split(",").map((x) => x.trim()).filter(Boolean);
+    if (op === "extract") { try { body.schema = JSON.parse(f.arg.value); } catch (err) { kb.tool = { error: "The schema is not valid JSON." }; return render(); } }
+    run("tool", () => api("POST", `/api/ai/text/${op}`, body)); } },
+    h("div", { class: "row" }, h("select", { name: "op", "aria-label": "Operation" }, [["translate", "Translate"], ["summarize", "Summarise"], ["classify", "Classify"], ["extract", "Extract fields"]].map(([v, t]) => h("option", { value: v, selected: v === kb.op }, t))),
+      h("input", { name: "arg", class: "grow", value: kb.arg || "", "aria-label": "Target language, labels or schema",
+        placeholder: "translate: target language (de) · classify: labels, comma-separated · extract: a JSON schema" })),
+    h("textarea", { name: "text", rows: "3", placeholder: "Text", required: true, "aria-label": "Text" }, kb.text || ""),
+    h("div", { class: "row" }, h("button", { class: "btn" }, "Run on the local model")));
+  const tooled = shown(kb.tool, "Working…", (r) => h("div", { class: "stack" },
+    h("div", { class: "answer" }, r.data !== undefined ? h("pre", {}, r.data === null ? "No valid result." : JSON.stringify(r.data, null, 1)) : r.label !== undefined ? (r.label || "No valid label.") : r.text,
+      h("div", { class: "dim small" }, `${r.model || "no model"}${r.method ? ` · ${r.method}` : ""}${r.escalated ? " · after escalation to a stronger model" : ""}`)),
+    (r.issues || []).map((n) => h("div", { class: "bad small" }, n))));
   const measure = async (e) => { const file = e.target.files[0]; if (!file) return; const body = { file: await b64(file), format: file.name.split(".").pop() };
     run("mesh", async () => ({ ...(await api("POST", "/api/ai/spatial/mesh", body)), file: file.name })); };
   const mesh = shown(kb.mesh, "Measuring…", (m) => h("div", { class: "stack" }, kv([["File", m.file],
@@ -441,8 +484,11 @@ AI_PAGE.knowledge = (d) => {
         ["Passages added through the graph", d.retrieval.graph_passages]]),
         d.top.length ? table([{ title: "Most mentioned", cell: (e) => h("strong", {}, e.name) }, { title: "Passages", cell: (e) => e.mentions }], d.top, (e) => entity(e.name))
           : h("div", { class: "empty" }, "The graph is empty. Add a document: names and the relations stated between them are extracted as it is stored."))),
-      panel("Add a document", add)),
+      panel("Add a document", h("div", { class: "stack" }, h("label", { class: "field" }, h("span", {}, "A file: PDF, Word, PowerPoint, Excel, OpenDocument, HTML, e-mail, CSV, text, or an image"),
+        h("input", { type: "file", accept: ".pdf,.docx,.pptx,.xlsx,.odt,.html,.htm,.eml,.csv,.tsv,.json,.txt,.md,.png,.jpg,.jpeg,.webp", onchange: upload })), filed,
+        h("div", { class: "dim small" }, "Files are parsed for their text only; macros and scripts are never run. Or paste text:"), add))),
     panel("Ask the documents", h("div", { class: "stack" }, ask, found)),
+    panel("Text tools", h("div", { class: "stack" }, tool, tooled, h("div", { class: "dim small" }, "Each uses the model assigned to its workload under Model configuration. Results are validated where they have a shape (labels, schemas)."))),
     h("div", { class: "grid cols-2" },
       panel("Measure a mesh", h("div", { class: "stack" }, h("label", { class: "field" }, h("span", {}, "An OBJ, STL, glTF or GLB file"), h("input", { type: "file", accept: ".obj,.stl,.gltf,.glb", onchange: measure })), mesh)),
       panel("Analyse a Three.js scene", h("div", { class: "stack" }, h("label", { class: "field" }, h("span", {}, "The JSON written by Object3D.toJSON()"), h("input", { type: "file", accept: ".json,application/json", onchange: layout })), scene))),

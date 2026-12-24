@@ -9,7 +9,8 @@ Two extractors fill it, both offline:
 * ``pattern`` — deterministic. Entities are proper-noun phrases and acronyms;
   two entities in one sentence are related by the words between them, or by
   plain co-occurrence. Cheap enough to run on every chunk. It leans on
-  capitalisation, so it over-reports in German (every noun is capitalised).
+  capitalisation; in German, where every noun is capitalised, a single word after
+  an article is taken to be a common noun. Weekdays and months are never entities.
 * ``model`` — a local language model returns entities and relations as JSON.
   The reply is validated against a schema and every name must occur in the
   passage; anything else is dropped. Falls back to ``pattern`` when the model
@@ -54,7 +55,23 @@ _STOP_LEADS = {"the", "a", "an", "this", "that", "these", "those", "it", "he", "
                "when", "while", "after", "before", "but", "and", "or", "so", "as", "for", "to", "from", "with", "by", "there", "here",
                "every", "each", "all", "some", "no", "not", "our", "their", "his", "her", "its", "my", "your", "what", "who", "how", "why",
                "der", "die", "das", "ein", "eine", "und", "az", "egy", "és"}
+# Calendar words are capitalised but are not things a graph should connect documents through.
+_CALENDAR = set("""monday tuesday wednesday thursday friday saturday sunday january february march april may june july august september
+october november december montag dienstag mittwoch donnerstag freitag samstag sonnabend sonntag januar februar märz mai juni juli
+oktober dezember hétfő kedd szerda csütörtök péntek szombat vasárnap január február március április május június július augusztus
+szeptember október november december today tomorrow yesterday heute morgen gestern""".split())
+# German capitalises every noun. In German text a single capitalised word that follows an article or determiner is taken
+# to be a common noun ("der Bericht"), not a name; names mostly stand without one ("Nordhaven wartet den Kran").
+_GERMAN_MARKERS = {"der", "die", "das", "und", "ist", "nicht", "mit", "für", "von", "wird", "ein", "eine", "auf", "den", "dem", "des", "im", "zu"}
+_GERMAN_DETERMINERS = {"der", "die", "das", "den", "dem", "des", "ein", "eine", "einen", "einem", "einer", "eines", "kein", "keine", "keinen",
+                       "jeder", "jede", "jeden", "jedes", "dieser", "diese", "diesen", "dieses", "mein", "meine", "sein", "seine", "ihr",
+                       "ihre", "unser", "unsere", "im", "am", "zum", "zur", "vom", "beim", "ins", "alle", "viele", "einige", "mehrere"}
 _MAX_PREDICATE_WORDS = 6
+
+
+def looks_german(text: str) -> bool:
+    words = [w.lower() for w in _TOKEN.findall(text[:4000])]
+    return len(words) >= 6 and sum(w in _GERMAN_MARKERS for w in words) / len(words) >= 0.12
 EXTRACTION_SCHEMA = {"type": "object", "required": ["entities", "relations"], "properties": {
     "entities": {"type": "array", "items": {"type": "object", "required": ["name"], "properties": {
         "name": {"type": "string"}, "type": {"type": "string"}}}},
@@ -74,13 +91,13 @@ def _is_cap(token: str) -> bool:
     return token[:1].isupper()
 
 
-def _entities_in(sentence: str) -> List[tuple]:
+def _entities_in(sentence: str, german: bool = False) -> List[tuple]:
     """(start, end, text, at_sentence_start) for each proper-noun phrase or acronym in one sentence."""
     tokens = [(m.start(), m.end(), m.group()) for m in _TOKEN.finditer(sentence)]
     found, index = [], 0
     while index < len(tokens):
         start, end, text = tokens[index]
-        if not _is_cap(text) or (index == 0 and text.lower() in _STOP_LEADS):
+        if not _is_cap(text) or (index == 0 and text.lower() in _STOP_LEADS) or text.lower() in _CALENDAR:
             index += 1
             continue
         last = index
@@ -96,7 +113,11 @@ def _entities_in(sentence: str) -> List[tuple]:
                 break
             probe += 1
         phrase = sentence[start:tokens[last][1]]
-        found.append((start, tokens[last][1], phrase, index == 0))
+        single = last == index
+        common = (german and single and not (text.isupper() and len(text) > 1) and index > 0
+                  and tokens[index - 1][2].lower() in _GERMAN_DETERMINERS)
+        if not common:
+            found.append((start, tokens[last][1], phrase, index == 0))
         index = last + 1
     return found
 
@@ -104,7 +125,8 @@ def _entities_in(sentence: str) -> List[tuple]:
 def extract_pattern(text: str) -> dict:
     """Entities and relations by capitalisation and position. Deterministic; no model involved."""
     sentences = [s for s in _SENTENCE.split(text) if s and s.strip()]
-    per_sentence = [_entities_in(s) for s in sentences]
+    german = looks_german(text)
+    per_sentence = [_entities_in(s, german) for s in sentences]
     # A lone capitalised word that opens a sentence is an entity only if the text also uses it as one elsewhere.
     confirmed = {normalise(e[2]) for row in per_sentence for e in row
                  if not e[3] or " " in e[2].strip() or (e[2].isupper() and len(e[2]) > 1)}
