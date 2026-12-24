@@ -155,8 +155,9 @@ class JarvisRuntime:
         if memory.summarizer == "llm":
             summarizer = LLMSummarizer(lambda prompt: self.llm.complete(prompt, model=self.model))
         embedder = OllamaEmbedder(llm.embed_model) if llm.embed_model else None
-        if embedder is None and self.ai is not None and (self.ai.assignments.get()["workloads"].get("embedding") or {}).get("model"):
-            # A local embedding model is assigned: memory and retrieval use it, through the gateway.
+        if embedder is None and self.ai is not None:
+            # Memory and retrieval use the local embedding model assigned to the "embedding" workload, through the gateway,
+            # and the built-in hashing embedder while none is assigned.
             from jarvis_memory.embeddings import HashingEmbedder
 
             embedder = self.ai.embedder(HashingEmbedder(memory.embedding_dim))

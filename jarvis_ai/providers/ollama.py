@@ -107,6 +107,24 @@ class OllamaProvider(LLMClientProvider):
         data = await http.acall(self._url("/api/embed"), {"model": self.served(manifest), "input": texts}, timeout=self._timeout)
         return data.get("embeddings") or []
 
+    async def describe(self, manifest: ModelManifest, images: List[bytes], prompt: str, *, parameters: Optional[dict] = None) -> str:
+        """Image understanding with an Ollama vision model (llava, moondream, …): images travel base64-encoded in the chat message."""
+        import base64
+
+        options = {k: v for k, v in (parameters or {}).items() if k in ("temperature", "top_p", "seed") and v is not None}
+        if (parameters or {}).get("max_tokens"):
+            options["num_predict"] = parameters["max_tokens"]
+        body = {"model": self.served(manifest), "stream": False, "options": options,
+                "messages": [{"role": "user", "content": prompt, "images": [base64.b64encode(image).decode() for image in images]}]}
+        data = await http.acall(self._url("/api/chat"), body, timeout=self._timeout)
+        return (data.get("message") or {}).get("content") or ""
+
+    async def _capabilities(self, name: str) -> list:
+        try:
+            return list((await http.acall(self._url("/api/show"), {"model": name}, timeout=5)).get("capabilities") or [])
+        except RuntimeFailure:
+            return []  # an older server: fall back to what the name and family suggest
+
     async def health(self) -> RuntimeHealth:
         try:
             data = await http.acall(self._url("/api/tags"), timeout=3)
@@ -122,11 +140,16 @@ class OllamaProvider(LLMClientProvider):
             details = item.get("details") or {}
             family = (details.get("family") or "").lower()
             name = item.get("name", "")
-            category = "embedding" if "bert" in family or "embed" in name else "llm"
+            declared = await self._capabilities(name)  # what Ollama itself says the model can do
+            if "embedding" in declared or not declared and ("bert" in family or "embed" in name):
+                category = "embedding"
+            else:
+                category = "multimodal" if "vision" in declared else "llm"
+            capabilities = ["streaming", "chat"] + [c for c in ("tools", "vision", "thinking") if c in declared]
             out.append({"id": "ollama/" + name.lower(), "name": name, "category": category, "format": "ollama",
                         "architecture": family or "unknown", "provider": "ollama",
                         "runtime": {"backend": self.name, "served_name": name, "quantization": (details.get("quantization_level") or "").lower() or None},
                         "files": {"sizeBytes": item.get("size"), "sha256": (item.get("digest") or "").replace("sha256:", "") or None, "kind": "ollama"},
                         "compatibility": {"sizeLabel": details.get("parameter_size")},
-                        "capabilities": ["streaming", "chat"]})
+                        "capabilities": [] if category == "embedding" else capabilities})
         return out

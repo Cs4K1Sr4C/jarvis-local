@@ -47,7 +47,7 @@ UNSAFE_FORMATS = ("pickle",)
 WORKLOADS = {
     "general": "llm", "reasoning": "llm", "fast": "llm", "code": "llm", "translation": "llm", "summarization": "llm",
     "extraction": "llm", "evaluation": "llm", "security": "llm", "document": "multimodal",
-    "asr": "asr", "tts": "tts", "audio": "audio", "vision": "vision", "image-generation": "image-generation",
+    "asr": "asr", "tts": "tts", "audio": "audio", "speaker": "audio", "vision": "vision", "image-generation": "image-generation",
     "video": "video", "embedding": "embedding", "reranking": "reranker", "classification": "classification",
 }
 AGENT_SLOTS = ("primary", "secondary", "specialized", "fast", "fallback", "embedding")
@@ -257,6 +257,21 @@ class VisionProvider(Protocol):
     async def describe(self, manifest: ModelManifest, images: List[bytes], prompt: str, *, parameters: Optional[dict] = None) -> str: ...
 
 
+class AudioUnderstandingProvider(Protocol):
+    async def describe_audio(self, manifest: ModelManifest, audio: bytes, prompt: str, *, parameters: Optional[dict] = None) -> str: ...
+
+
+@runtime_checkable
+class ClassificationProvider(Protocol):
+    async def classify(self, manifest: ModelManifest, texts: List[str], *, top_k: int = 3) -> List[dict]: ...
+
+
+@runtime_checkable
+class SpeakerEmbeddingProvider(Protocol):
+    async def speaker_embedding(self, manifest: ModelManifest, features: list) -> List[List[float]]: ...
+
+
+@runtime_checkable
 class ImageGenerationProvider(Protocol):
     async def generate_image(self, manifest: ModelManifest, prompt: str, *, parameters: Optional[dict] = None,
                              init_image: Optional[bytes] = None, mask: Optional[bytes] = None) -> List[bytes]: ...

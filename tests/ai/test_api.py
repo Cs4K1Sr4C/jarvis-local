@@ -166,3 +166,49 @@ def test_a_recommended_plan_is_one_reversible_version_and_measurements_outrank_g
         await runtime.close()
 
     asyncio.run(go())
+
+
+def test_knowledge_media_and_spatial_routes(tmp_path):
+    import base64
+
+    import numpy as np
+
+    from jarvis_ai.speech import wav_bytes
+
+    async def go():
+        server, rt, ai, events, call = await studio(tmp_path)
+        status, added = await call("POST", "/api/ai/documents", body={"source": "cranes.md", "text": "Crane Three is maintained by Nordhaven Services."})
+        assert status == 200 and added["graph"] == {"entities": 2, "relations": 1, "method": "pattern"}
+        status, totals = await call("GET", "/api/ai/graph")
+        assert (totals["entities"], totals["relations"]) == (2, 1) and totals["retrieval"]["ingested_chunks"] == 1
+        status, about = await call("GET", "/api/ai/graph", query={"entity": "crane three"})
+        assert about["entity"]["name"] == "Crane Three" and about["relations"][0]["object"] == "Nordhaven Services"
+        status, reached = await call("GET", "/api/ai/graph", query={"q": "who maintains Crane Three?"})
+        assert reached["facts"][0]["predicate"] == "is maintained by"
+        status, found = await call("POST", "/api/ai/retrieve", body={"query": "Crane Three", "hops": 2})
+        assert found["graph"]["facts"] and found["passages"][0]["source"] == "cranes.md"
+        status, plain = await call("POST", "/api/ai/retrieve", body={"query": "Crane Three", "graph": False})
+        assert plain["graph"] is None
+        status, rebuilt = await call("POST", "/api/ai/reindex", body={})
+        assert status == 200 and rebuilt["graph_entries_pruned"] == 0
+
+        cube = "\n".join(f"v {x} {y} {z}" for x in (0, 1) for y in (0, 1) for z in (0, 1)) + "\nf 1 2 4 3\n"
+        status, mesh = await call("POST", "/api/ai/spatial/mesh", body={"file": base64.b64encode(cube.encode()).decode(), "format": "obj"})
+        assert status == 200 and mesh["triangles"] == 2 and mesh["watertight"] is False and mesh["volume"] is None
+        scene = {"geometries": [{"uuid": "g", "type": "BoxGeometry", "width": 1, "height": 1, "depth": 1}],
+                 "object": {"type": "Scene", "children": [{"type": "Mesh", "name": "Box", "geometry": "g"}]}}
+        status, layout = await call("POST", "/api/ai/spatial/scene", body={"scene": scene})
+        assert layout["objects"][0]["size"] == [1.0, 1.0, 1.0]
+        schema = {"parameters": {"width": {"type": "number", "min": 1, "max": 10}}, "constraints": [{"expr": "width <= 5"}]}
+        status, checked = await call("POST", "/api/ai/spatial/configuration", body={"schema": schema, "values": {"width": 8}})
+        assert checked["valid"] is False and checked["suggestions"][0]["to"] <= 5
+        assert (await call("POST", "/api/ai/spatial/teleport", body={}))[0] == 404
+
+        tone = wav_bytes((0.3 * np.sin(np.arange(8000) / 8)).astype(np.float32), 16000)
+        status, heard = await call("POST", "/api/ai/audio", body={"audio": base64.b64encode(tone).decode(), "task": "profile"})
+        assert status == 200 and heard["profile"]["duration_s"] == 0.5
+        status, refused = await call("POST", "/api/ai/video", body={"path": "/etc/passwd"})
+        assert status == 400  # only files inside the Jarvis home are analysed
+        await rt.close()
+        server.close()
+    asyncio.run(go())

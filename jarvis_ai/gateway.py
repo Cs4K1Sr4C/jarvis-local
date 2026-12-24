@@ -29,7 +29,7 @@ from jarvis_core.ids import new_id
 
 _MAX_CANDIDATES = 3
 _OPERATIONS = {"embedding": "embed", "reranker": "rerank", "asr": "transcribe", "tts": "synthesize", "vision": "describe",
-               "multimodal": "describe", "image-generation": "generate_image"}
+               "multimodal": "describe", "image-generation": "generate_image", "audio": "describe_audio", "classification": "classify"}
 
 
 class InferenceGateway:
@@ -76,6 +76,9 @@ class InferenceGateway:
         by_backend = [p for p in self.providers.values() if p.backend == backend]
         if by_backend:
             return by_backend[0]
+        if manifest.format == "safetensors" and manifest.files.get("kind") == "directory" and "transformers" in self.providers \
+                and backend in ("vllm", "transformers", ""):
+            return self.providers["transformers"]  # no server is serving these weights: run them in-process
         if manifest.format in ("unregistered", "ollama") and "default" in self.providers:
             return self.providers["default"]
         raise ModelUnavailable(f"no runtime is configured for backend '{backend}' (model {manifest.id}); "
@@ -247,10 +250,18 @@ class InferenceGateway:
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
                         raise asyncio.TimeoutError()
+                    stall = float(getattr(self.config, "stall_timeout_s", 0) or 0)
                     try:
-                        chunk = await asyncio.wait_for(iterator.__anext__(), remaining)
+                        chunk = await asyncio.wait_for(iterator.__anext__(), min(remaining, stall) if stall else remaining)
                     except StopAsyncIteration:
                         break
+                    except asyncio.TimeoutError:
+                        if not stall or deadline - time.monotonic() <= 0:
+                            raise
+                        self.totals["unresponsive"] = self.totals.get("unresponsive", 0) + 1
+                        self._obs.emit("ai.runtime.unresponsive", {"runtime": provider.name, "model": manifest.id, "silent_s": stall,
+                                                                   "request": record["id"], "after_output": first is not None})
+                        raise RuntimeFailure(f"{provider.name} produced nothing for {stall:.0f} s while running {manifest.id}") from None
                     if record.get("cancel"):
                         raise Cancelled("inference cancelled")
                     text = chunk.text
@@ -348,7 +359,7 @@ class InferenceGateway:
     # -- other modalities -------------------------------------------------
     async def invoke(self, operation: str, *args, model: Optional[str] = None, category: Optional[str] = None,
                      workload: Optional[str] = None, context: Optional[dict] = None, language: Optional[str] = None, **kwargs):
-        """Run a non-text operation (embed, rerank, transcribe, synthesize, describe, generate_image) on a local model.
+        """Run a non-text operation (embed, rerank, transcribe, synthesize, describe, describe_audio, generate_image) on a local model.
 
         Returns ``(result, model_id)``.
         """
@@ -410,6 +421,14 @@ class InferenceGateway:
     async def describe(self, images: List[bytes], prompt: str, *, model: Optional[str] = None, parameters: Optional[dict] = None) -> dict:
         text, used = await self.invoke("describe", list(images), prompt, model=model, category="multimodal", parameters=parameters)
         return {"text": text, "model": used}
+
+    async def describe_audio(self, audio: bytes, prompt: str, *, model: Optional[str] = None, parameters: Optional[dict] = None) -> dict:
+        text, used = await self.invoke("describe_audio", audio, prompt, model=model, category="audio", parameters=parameters)
+        return {"text": text, "model": used}
+
+    async def classify(self, texts: List[str], *, model: Optional[str] = None, top_k: int = 3) -> dict:
+        rows, used = await self.invoke("classify", list(texts), model=model, category="classification", top_k=top_k)
+        return {"results": rows, "model": used}
 
     async def generate_image(self, prompt: str, *, model: Optional[str] = None, parameters: Optional[dict] = None,
                              init_image: Optional[bytes] = None, mask: Optional[bytes] = None) -> dict:

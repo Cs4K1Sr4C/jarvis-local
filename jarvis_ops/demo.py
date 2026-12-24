@@ -51,6 +51,15 @@ VOICES = {
 }
 
 
+DEMO_DOCUMENTS = {
+    "harbour-handbook.md": "Crane Three is maintained by Nordhaven Services. The night shift starts at 22:00 and ends at 06:00. "
+                           "Crane Three is serviced every second Tuesday. Pier Seven is closed to visitors during loading.",
+    "organisation.md": "Nordhaven Services reports to Ilse Brandt. Ilse Brandt leads the Harbour Operations office, extension 4471. "
+                       "Otto Lang supervises Pier Seven and deputises for Ilse Brandt.",
+    "canteen.txt": "The canteen serves soup on Mondays. Crane operators eat first.",
+}
+
+
 class DemoModel:
     """A deterministic LLMClient: enough behaviour to exercise the mesh."""
 
@@ -245,6 +254,9 @@ async def seed_local_ai(runtime: JarvisRuntime):
         await ai.benchmarks.run(f"vllm/{name}", by=OPERATOR, repetitions=2, max_tokens=64)
     await ai.benchmarks.run("vllm/bge-m3", by=OPERATOR, repetitions=2)
     ai.assignments.apply(ai.router.recommend(runtime.pantheon.registry.ids()), by=OPERATOR, note="recommended assignments")
+    if ai.rag is not None:  # a few invented documents, so retrieval and the knowledge graph have something to show
+        for source, text in DEMO_DOCUMENTS.items():
+            await ai.rag.ingest(text, source=source, by=OPERATOR)
     return server
 
 

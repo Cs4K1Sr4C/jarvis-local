@@ -32,3 +32,5 @@ details summary { cursor: pointer; color: var(--dim); }
 .pill.available, .pill.loaded, .pill.registered { color: var(--ok); } .pill.loading, .pill.unloading, .pill.downloading { color: var(--accent); }
 .pill.unavailable, .pill.deprecated, .pill.discovered { color: var(--dim); }
 audio { width: 100%; height: 34px; }
+.fact { padding: 3px 0; border-bottom: 1px solid var(--line); } .fact:last-child { border-bottom: 0; }
+.answer { padding: 10px 12px; border-left: 3px solid var(--accent); background: var(--panel2); border-radius: 0 6px 6px 0; }

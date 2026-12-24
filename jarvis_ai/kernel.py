@@ -81,7 +81,7 @@ class OfflineGuard:
 class LocalAI:
     def __init__(self, config, db, obs, *, client, default_model: str, is_admin: Callable[[str], bool], injected: bool = False,
                  detector: Optional[HardwareDetector] = None, ollama_endpoint: Optional[str] = None):
-        self.config, self.cfg, self._obs, self._is_admin = config, config.ai, obs, is_admin
+        self.config, self.cfg, self._obs, self._is_admin, self._db = config, config.ai, obs, is_admin, db
         cfg = config.ai
         self.home = str(config.home)
         self.model_dirs = [os.path.expanduser(d) for d in cfg.model_dirs] or [os.path.join(self.home, "models")]
@@ -116,10 +116,24 @@ class LocalAI:
         self.voice = InteractionProfiles(self.settings, self.registry)
         self.gateway.add_provider(FasterWhisperProvider())
         self.gateway.add_provider(PiperProvider(allowed=tuple(cfg.launchers)))
+        from jarvis_ai.providers.onnx import OnnxRuntimeProvider
+        from jarvis_ai.providers.transformers import TransformersProvider
+        from jarvis_ai.speakers import SpeakerService
+
+        self.gateway.add_provider(OnnxRuntimeProvider())
+        self.gateway.add_provider(TransformersProvider())
+        self.speakers = SpeakerService(self.gateway, db, self.settings, obs, is_admin=is_admin)
         from jarvis_ai.bench import BenchmarkEngine
         from jarvis_ai.multimodal import MultimodalService
 
         self.multimodal = MultimodalService(self.gateway)
+        from jarvis_ai.spatial import SpatialService
+
+        self.spatial = SpatialService(self.gateway)
+        from jarvis_ai.documents import DocumentService, TextService
+
+        self.documents = DocumentService(self)
+        self.text = TextService(self.gateway)
         self.benchmarks = BenchmarkEngine(self, db, obs)
         self.rag = None  # set by attach_memory when persistent memory is enabled
         self.loop: Optional[asyncio.AbstractEventLoop] = None
@@ -196,9 +210,11 @@ class LocalAI:
         return GatewayEmbedder(self, fallback)
 
     def attach_memory(self, memory) -> None:
+        from jarvis_ai.graph import KnowledgeGraph
         from jarvis_ai.rag import LocalRAG
 
-        self.rag = LocalRAG(self, memory, self._obs)
+        graph = KnowledgeGraph(self._db, self._obs, gateway=self.gateway, can_read=memory.policy.can_read)
+        self.rag = LocalRAG(self, memory, self._obs, graph=graph)
 
     def attach_speech(self, synthesis_registry) -> None:
         """Offer the local TTS engine to the speech pipeline; the active interaction profile decides whether it goes first."""
@@ -293,6 +309,10 @@ class LocalAI:
         if entry["backend"] == "ollama":
             client = self.gateway._default_client
             provider = OllamaProvider(client, entry["endpoint"], name=entry["name"], policy=self.policy, timeout_s=self.cfg.load_timeout_s)
+        elif entry["backend"] == "triton-kserve":  # Triton's own protocol; "triton" and "tensorrt-llm" mean their OpenAI front ends
+            from jarvis_ai.providers.triton import TritonProvider
+
+            provider = TritonProvider(entry["name"], entry["endpoint"], policy=self.policy, timeout_s=self.cfg.request_timeout_s)
         else:
             provider = OpenAICompatProvider(entry["name"], entry["endpoint"], backend=entry["backend"], policy=self.policy,
                                             timeout_s=self.cfg.request_timeout_s)
@@ -330,6 +350,12 @@ class LocalAI:
         added = []
         if isinstance(provider, OllamaProvider):
             found = await provider.installed()
+        elif hasattr(provider, "index"):  # a model repository: list what it holds, loaded or not
+            from jarvis_ai.discovery import guess_category
+            found = [{"id": slug(f"{name}/{row['name']}"), "name": row["name"], "category": guess_category(row["name"], default="llm"),
+                      "format": "served", "provider": provider.backend, "capabilities": ["streaming", "chat"],
+                      "runtime": {"backend": provider.backend, "provider": name, "served_name": row["name"], "endpoint": provider.endpoint}}
+                     for row in await provider.index()]
         else:
             health = await provider.health()
             if not health.ok:

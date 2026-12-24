@@ -70,12 +70,20 @@ class LocalAIAPI:
         r("POST", "/api/ai/speech/profiles/{id}/{verb}", self.profile_action)
         r("POST", "/api/ai/speech/synthesize", self.synthesize)
         r("POST", "/api/ai/speech/transcribe", self.transcribe)
+        r("GET", "/api/ai/speakers", self.speakers)
+        r("POST", "/api/ai/speakers/{verb}", self.speaker_action)
+        r("POST", "/api/ai/text/{verb}", self.text)
         r("GET", "/api/ai/benchmarks", self.benchmarks)
         r("POST", "/api/ai/benchmarks", self.benchmark)
         r("POST", "/api/ai/vision", self.vision)
         r("POST", "/api/ai/image", self.image)
         r("POST", "/api/ai/documents", self.ingest)
         r("POST", "/api/ai/retrieve", self.retrieve)
+        r("POST", "/api/ai/reindex", self.reindex)
+        r("GET", "/api/ai/graph", self.graph)
+        r("POST", "/api/ai/audio", self.audio)
+        r("POST", "/api/ai/video", self.video)
+        r("POST", "/api/ai/spatial/{kind}", self.spatial)
 
     @property
     def ai(self):
@@ -222,7 +230,7 @@ class LocalAIAPI:
         ai = self.ai
         return {"runtimes": await ai.health(), "managed": ai.runtimes.list(), "templates": {k: " ".join(v) for k, v in TEMPLATES.items()},
                 "allow_launch": ai.cfg.allow_launch, "launchers": list(ai.cfg.launchers), "mode": ai.policy.mode(),
-                "backends": ["vllm", "llama-cpp", "tensorrt-llm", "triton", "ollama", "openai-compat", "faster-whisper", "piper"]}
+                "backends": ["vllm", "llama-cpp", "tensorrt-llm", "triton", "triton-kserve", "ollama", "openai-compat", "faster-whisper", "piper"]}
 
     async def add_runtime(self, q, b):
         name, endpoint = _need(b, "name", "endpoint")
@@ -249,6 +257,8 @@ class LocalAIAPI:
         if verb == "stop":
             await ai.runtimes.stop(id, by_admin=True)
             return ai.runtimes.status(id)
+        if verb == "restart":
+            return await ai.runtimes.restart(id, by_admin=True)
         if verb == "log":
             return {"log": self.rt.obs.redactor.redact(ai.runtimes.log(id))}
         raise NotFound(f"unknown runtime action '{verb}'")
@@ -295,9 +305,54 @@ class LocalAIAPI:
     async def transcribe(self, q, b):
         profile = self.ai.voice.active()
         started = time.monotonic()
-        result = await self.ai.gateway.transcribe(_blob(b.get("audio"), "audio"), language=b.get("language") or profile["language"],
+        audio = _blob(b.get("audio"), "audio")
+        result = await self.ai.gateway.transcribe(audio, language=b.get("language") or profile["language"],
                                                   timestamps=True, model=b.get("model") or profile["asr_model"])
+        if b.get("diarize"):
+            voices = await self.ai.speakers.diarize(audio, segments=result.get("segments") or None,
+                                                    max_speakers=int(b["max_speakers"]) if b.get("max_speakers") else None)
+            result = dict(result, segments=voices.get("segments", result.get("segments")), speakers=voices["speakers"],
+                          turns=voices["turns"], speaker_model=voices["model"])
         return dict(result, ms=round((time.monotonic() - started) * 1000.0, 1))
+
+    async def speakers(self, q, b):
+        return self.ai.speakers.describe()
+
+    async def speaker_action(self, q, b, verb):
+        speakers = self.ai.speakers
+        if verb == "diarize":
+            return await speakers.diarize(_blob(b.get("audio"), "audio"), model=b.get("model"),
+                                          max_speakers=int(b["max_speakers"]) if b.get("max_speakers") else None)
+        if verb == "identify":
+            return await speakers.identify(_blob(b.get("audio"), "audio"), model=b.get("model"))
+        if verb == "enroll":
+            (name,) = _need(b, "name")
+            self._audit("ai.speaker.enroll", name=name, consent=b.get("consent") is True)  # the recording itself is never logged
+            return await speakers.enroll(name, _blob(b.get("audio"), "audio"), consent=b.get("consent"), by=OPERATOR, model=b.get("model"))
+        if verb == "forget":
+            (name,) = _need(b, "name")
+            self._audit("ai.speaker.forget", name=name)
+            speakers.forget(name, by=OPERATOR)
+            return speakers.describe()
+        if verb == "identification":
+            self._audit("ai.speaker.identification", enabled=bool(b.get("enabled")))
+            speakers.set_identification(bool(b.get("enabled")), by=OPERATOR)
+            return speakers.describe()
+        raise NotFound(f"unknown speaker action '{verb}'")
+
+    async def text(self, q, b, verb):
+        """Translation, summarisation, classification and structured extraction on the assigned local models."""
+        service = self.ai.text
+        (text,) = _need(b, "text")
+        if verb == "translate":
+            return await service.translate(text, target=_need(b, "target")[0], source=b.get("source"), model=b.get("model"))
+        if verb == "summarize":
+            return await service.summarize(text, sentences=int(b.get("sentences") or 3), language=b.get("language"), model=b.get("model"))
+        if verb == "classify":
+            return await service.classify(text, b.get("labels"), model=b.get("model"))
+        if verb == "extract":
+            return await service.extract(text, _need(b, "schema")[0], instructions=b.get("instructions"), model=b.get("model"))
+        raise NotFound(f"unknown text operation '{verb}'")
 
     # -- benchmarks ----------------------------------------------------------
     async def benchmarks(self, q, b):
@@ -352,12 +407,69 @@ class LocalAIAPI:
         return self.ai.rag
 
     async def ingest(self, q, b):
+        """Add a document: ``text`` + ``source``, or a ``file`` (base64) + ``filename`` (PDF, Word, HTML, … or an image)."""
+        if b.get("file"):
+            (filename,) = _need(b, "filename")
+            data = _blob(b.get("file"), "file")
+            self._audit("ai.document.ingest", source=filename, bytes=len(data))
+            if b.get("preview"):  # read the file and show what would be stored, without storing it
+                document = await self.ai.documents.read(data, filename)
+                return dict(document, text=document["text"][:4000], preview=True)
+            return await self.ai.documents.ingest(data, filename, by=OPERATOR, title=b.get("title"), metadata=b.get("metadata"),
+                                                  graph=b.get("graph", "pattern"))
         text, source = _need(b, "text", "source")
         self._audit("ai.document.ingest", source=source, chars=len(text))
-        return await self._rag().ingest(text, source=source, by=OPERATOR, title=b.get("title"), metadata=b.get("metadata"))
+        return await self._rag().ingest(text, source=source, by=OPERATOR, title=b.get("title"), metadata=b.get("metadata"),
+                                        graph=b.get("graph", "pattern"))
 
     async def retrieve(self, q, b):
         (query,) = _need(b, "query")
         if b.get("answer"):
-            return await self._rag().answer(query, by=OPERATOR, top_k=int(b.get("top_k") or 5))
-        return await self._rag().retrieve(query, by=OPERATOR, top_k=int(b.get("top_k") or 5), where=b.get("where"))
+            return await self._rag().answer(query, by=OPERATOR, top_k=int(b.get("top_k") or 5), graph=b.get("graph", True) is not False,
+                                            hops=int(b.get("hops") or 1))
+        return await self._rag().retrieve(query, by=OPERATOR, top_k=int(b.get("top_k") or 5), where=b.get("where"),
+                                          graph=b.get("graph", True) is not False, hops=int(b.get("hops") or 1))
+
+    async def reindex(self, q, b):
+        self._audit("ai.reindex")
+        return await self._rag().reindex(by=OPERATOR)
+
+    async def graph(self, q, b):
+        """The knowledge graph: totals, one entity's relations (``?entity=``), or the facts a question reaches (``?q=``)."""
+        graph = self._rag().graph
+        if q.get("entity"):
+            return graph.neighbours(q["entity"], principal=OPERATOR)
+        if q.get("q"):
+            return graph.query(q["q"], principal=OPERATOR, hops=int(q.get("hops") or 1))
+        return dict(graph.stats(principal=OPERATOR), retrieval=self._rag().stats)
+
+    async def audio(self, q, b):
+        return await self.ai.multimodal.analyze_audio(_blob(b.get("audio"), "audio"), task=b.get("task") or "describe", prompt=b.get("prompt"),
+                                                      labels=b.get("labels"), model=b.get("model"))
+
+    async def video(self, q, b):
+        """Analyse a video file that is already on this machine, inside the Jarvis home directory or a model directory."""
+        import os
+
+        (path,) = _need(b, "path")
+        real = os.path.realpath(os.path.expanduser(path))
+        roots = [os.path.realpath(self.ai.home)] + [os.path.realpath(d) for d in self.ai.model_dirs]
+        if not any(real == root or real.startswith(root + os.sep) for root in roots):
+            raise SchemaValidationError("the video must be inside the Jarvis home directory")
+        self._audit("ai.video", path=real)
+        return await self.ai.multimodal.analyze_video_timeline(
+            real, max_scenes=int(b.get("max_scenes") or 12), scene_threshold=float(b.get("scene_threshold") or 0.3),
+            transcribe=b.get("transcribe", True) is not False, language=b.get("language"), model=b.get("model"),
+            summarize=b.get("summarize", True) is not False)
+
+    async def spatial(self, q, b, kind):
+        spatial = self.ai.spatial
+        if kind == "mesh":
+            return spatial.mesh(_blob(b.get("file"), "file"), _need(b, "format")[0])
+        if kind == "scene":
+            return await spatial.scene(_need(b, "scene")[0], question=b.get("question"), up=b.get("up") or "y", model=b.get("model"),
+                                       context={"principal": OPERATOR})
+        if kind == "configuration":
+            schema, values = _need(b, "schema", "values")
+            return await spatial.configure(schema, values, request=b.get("request"), model=b.get("model"), context={"principal": OPERATOR})
+        raise NotFound(f"unknown spatial operation '{kind}'")

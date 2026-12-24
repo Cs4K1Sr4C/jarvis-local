@@ -176,6 +176,16 @@ class GPUResourceManager:
             message = "timed out" if isinstance(exc, asyncio.TimeoutError) else str(exc)
             self.registry.transition(manifest.id, "failed", reason=f"load failed: {message}")
             self._obs.emit("ai.model.load_failed", {"model": manifest.id, "error": message, "oom": oom})
+            if oom and slot.devices:
+                # Out of memory although the devices report more free memory than the plan needed: the free memory is not
+                # contiguous (fragmentation), or another process took it between the plan and the load.
+                await self._resample()
+                gpus = [g for g in (self.monitor.latest.gpus if self.monitor.latest else []) if g.index in slot.devices]
+                free = sum(g.memory_free_mb for g in gpus)
+                if gpus and free >= plan["needMB"] * 1.1:
+                    self.stats["fragmentation"] = self.stats.get("fragmentation", 0) + 1
+                    self._obs.emit("ai.gpu.fragmentation_suspected", {"model": manifest.id, "needMB": round(plan["needMB"]),
+                                                                      "freeMB": round(free), "devices": list(slot.devices)})
             if isinstance(exc, RuntimeFailure):
                 raise
             raise RuntimeFailure(f"loading {manifest.id} failed: {message}", oom=oom) from exc

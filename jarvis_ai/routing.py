@@ -20,7 +20,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional
 
-from jarvis_ai.contracts import AGENT_SLOTS, PROFILES, USABLE, WORKLOADS, ModelManifest, ModelUnavailable
+from jarvis_ai.contracts import AGENT_SLOTS, PROFILES, UNSAFE_FORMATS, USABLE, WORKLOADS, ModelManifest, ModelUnavailable
 from jarvis_core.errors import NotFound, SchemaValidationError
 
 # Profile → weights over (quality, speed, readiness, economy).
@@ -332,7 +332,13 @@ class ModelRouter:
         for index, (model_id, source, parameters) in enumerate(ordered):
             consider(model_id, source, parameters, bonus=10.0 - index)  # configured choices keep their configured order
         unknown = bool(ref.get("model")) and not self.registry.has(ref["model"])  # asked for by a name nobody registered
-        if not ref.get("model") or (not candidates and not unknown):
+        # A model that was asked for by name and is quarantined, deprecated or in an unsafe format is refused, not replaced:
+        # the caller named it, and answering from a different model would hide the refusal.
+        barred = False
+        if ref.get("model") and not unknown:
+            named = self.registry.get(ref["model"])
+            barred = named.status in ("quarantined", "deprecated") or named.format in UNSAFE_FORMATS
+        if not ref.get("model") or (not candidates and not unknown and not barred):
             for manifest in self.registry.list():
                 if manifest.category == category or (category == "llm" and manifest.category == "multimodal" and "vision" not in requires):
                     consider(manifest.id, "scored", {}, bonus=0.0)

@@ -116,6 +116,16 @@ class ManagedRuntimes:
                 process.wait(5)
         self._obs.emit("ai.runtime.stopped", {"runtime": name, "code": process.returncode})
 
+    async def restart(self, name: str, *, by_admin: bool, wait_s: float = 60.0) -> dict:
+        """Stop a managed runtime (if it still runs) and start it again with the same command, port and devices."""
+        entry = self._procs.get(name)
+        if entry is None:
+            raise NotFound(f"no managed runtime '{name}'")
+        await self.stop(name, by_admin=by_admin)
+        self._obs.emit("ai.runtime.restarting", {"runtime": name})
+        return await self.start(name, list(entry["argv"]), port=entry["port"], by_admin=by_admin, devices=entry["devices"] or None,
+                                wait_s=wait_s)
+
     def status(self, name: str) -> dict:
         entry = self._procs.get(name)
         if entry is None:

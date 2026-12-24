@@ -134,7 +134,9 @@ class OpenAICompatProvider:
                                        {"file": ("audio.wav", audio, "audio/wav")})
         data = await http.acall(self._url("/audio/transcriptions"), body, headers=dict(self._headers, **headers), timeout=self._timeout)
         return {"text": data.get("text", ""), "language": data.get("language") or language,
-                "segments": [{"start": s.get("start"), "end": s.get("end"), "text": s.get("text", "")} for s in data.get("segments") or []]}
+                # "speaker" is passed through for servers that diarise (it is not part of the OpenAI format)
+                "segments": [dict({"start": s.get("start"), "end": s.get("end"), "text": s.get("text", "")},
+                                  **({"speaker": s["speaker"]} if s.get("speaker") is not None else {})) for s in data.get("segments") or []]}
 
     async def synthesize(self, manifest: ModelManifest, text: str, *, voice: Optional[str] = None, speed: float = 1.0, format: str = "wav") -> bytes:
         return await http.acall(self._url("/audio/speech"), {"model": self.served(manifest), "input": text, "voice": voice or "default",
@@ -144,6 +146,15 @@ class OpenAICompatProvider:
     async def describe(self, manifest: ModelManifest, images: List[bytes], prompt: str, *, parameters: Optional[dict] = None) -> str:
         content = [{"type": "text", "text": prompt}] + [
             {"type": "image_url", "image_url": {"url": "data:image/png;base64," + base64.b64encode(image).decode()}} for image in images]
+        body = {"model": self.served(manifest), "messages": [{"role": "user", "content": content}]}
+        body.update({k: v for k, v in (parameters or {}).items() if k in _PARAMS})
+        data = await http.acall(self._url("/chat/completions"), body, headers=self._headers, timeout=self._timeout)
+        return ((data.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+
+    async def describe_audio(self, manifest: ModelManifest, audio: bytes, prompt: str, *, parameters: Optional[dict] = None) -> str:
+        """Ask an audio-language model about a recording (WAV), using the ``input_audio`` content part of the chat API."""
+        content = [{"type": "text", "text": prompt},
+                   {"type": "input_audio", "input_audio": {"data": base64.b64encode(audio).decode(), "format": "wav"}}]
         body = {"model": self.served(manifest), "messages": [{"role": "user", "content": content}]}
         body.update({k: v for k, v in (parameters or {}).items() if k in _PARAMS})
         data = await http.acall(self._url("/chat/completions"), body, headers=self._headers, timeout=self._timeout)
